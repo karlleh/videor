@@ -11,7 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 const PREVIEW_WIDTH: u32 = 960;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 const QUALITY: [(&str, &str, u8, &str); 3] = [
     ("High quality", "Sharper detail · larger file", 20, "slow"),
@@ -1259,7 +1264,7 @@ struct ExportSettings {
 }
 
 fn inspect_video(path: &Path) -> Result<VideoInfo, String> {
-    let output = Command::new(ffprobe_executable())
+    let output = command_without_console(ffprobe_executable())
         .args([
             "-v", "error", "-show_entries",
             "format=duration:stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation", "-of", "json",
@@ -1429,7 +1434,7 @@ fn run_preview_stream(
         return None;
     };
 
-    let mut child = match Command::new(ffmpeg_executable())
+    let mut child = match command_without_console(ffmpeg_executable())
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss"])
         .arg(format!("{time:.6}"))
         .args(["-readrate"])
@@ -1576,7 +1581,7 @@ fn run_preview_stream(
 }
 
 fn extract_preview(path: &Path, time: f64) -> Result<Vec<u8>, String> {
-    let output = Command::new(ffmpeg_executable())
+    let output = command_without_console(ffmpeg_executable())
         .args(["-hide_banner", "-loglevel", "error", "-ss"])
         .arg(format!("{time:.3}"))
         .arg("-i")
@@ -1618,7 +1623,7 @@ fn run_export(settings: ExportSettings, events: Sender<ExportEvent>, cancel: Rec
         .with_file_name(format!(".{stem}-{}.tmp.mp4", std::process::id()));
     let duration = total_duration(&settings.clips) / settings.speed;
     let copy_full_video = should_copy_full_video(&settings);
-    let mut command = Command::new(ffmpeg_executable());
+    let mut command = command_without_console(ffmpeg_executable());
     command.args(["-y", "-hide_banner", "-loglevel", "error"]);
     if copy_full_video {
         command.arg("-i").arg(&settings.video.path);
@@ -1779,6 +1784,13 @@ fn ffmpeg_executable() -> PathBuf {
     adjacent_executable("ffmpeg.exe").unwrap_or_else(|| PathBuf::from("ffmpeg"))
 }
 
+fn command_without_console(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
 fn ffprobe_executable() -> PathBuf {
     adjacent_executable("ffprobe.exe").unwrap_or_else(|| PathBuf::from("ffprobe"))
 }
@@ -1809,7 +1821,7 @@ fn should_copy_full_video_range(clips: &[Clip], speed: f64, duration: f64) -> bo
 }
 
 fn probe_h264_encoder(name: &str) -> bool {
-    let output = Command::new(ffmpeg_executable())
+    let output = command_without_console(ffmpeg_executable())
         .args([
             "-hide_banner",
             "-loglevel",
