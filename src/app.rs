@@ -560,6 +560,15 @@ impl eframe::App for VideorApp {
                             .size(10.0)
                             .color(Color32::from_rgb(160, 166, 160)),
                     );
+                    ui.label(
+                        RichText::new(format!(
+                            "v{} · build {}",
+                            env!("CARGO_PKG_VERSION"),
+                            env!("VIDEOR_BUILD_NUMBER")
+                        ))
+                        .size(10.0)
+                        .color(Color32::from_rgb(160, 166, 160)),
+                    );
                 });
             });
         });
