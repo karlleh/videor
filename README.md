@@ -1,6 +1,6 @@
 # Videor
 
-Videor is a local-first Windows desktop video editor written in Rust. It provides video preview, trim controls, playback-speed adjustment, and H.264 MP4 compression.
+Videor is a local-first Windows desktop video editor written in Rust. It provides video preview, a draggable multi-clip timeline with split/delete/reorder controls, playback-speed adjustment, and H.264 MP4 compression.
 
 ## Requirements
 
@@ -98,6 +98,6 @@ cargo build --release
 
 The executable is created at `target\release\videor.exe`. For a portable folder, copy `videor.exe` and the matching `ffmpeg.exe` and `ffprobe.exe` into the same folder. Alternatively, keep FFmpeg on `PATH`.
 
-The preview displays decoded still frames (and refreshes them while playing); it does not play audio. Export applies the selected trim, playback speed, and CRF quality preset.
+The preview displays decoded still frames (and refreshes them while playing); it does not play audio. Split clips at the playhead, trim each clip's in/out points, delete clips, or drag clips to reorder them. Export joins the timeline clips and applies the playback speed and CRF quality preset.
 
 In VS Code, use **Run Videor** to launch from source or **Build Videor Windows executable** to create the release executable.
