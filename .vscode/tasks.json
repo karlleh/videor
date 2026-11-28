@@ -1,0 +1,48 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Run Videor",
+			"type": "shell",
+			"command": "${env:USERPROFILE}\\.cargo\\bin\\cargo.exe",
+			"args": [
+				"run"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		},
+		{
+			"label": "Build Videor Windows executable",
+			"type": "shell",
+			"command": "${env:USERPROFILE}\\.cargo\\bin\\cargo.exe",
+			"args": [
+				"build",
+				"--release"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		},
+		{
+			"label": "Format Videor Rust source",
+			"type": "shell",
+			"command": "${env:USERPROFILE}\\.cargo\\bin\\cargo.exe",
+			"args": [
+				"fmt"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		},
+		{
+			"label": "Check Videor Rust formatting",
+			"type": "shell",
+			"command": "${env:USERPROFILE}\\.cargo\\bin\\cargo.exe",
+			"args": [
+				"fmt",
+				"--",
+				"--check"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		}
+	]
+}

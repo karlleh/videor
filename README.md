@@ -1,0 +1,103 @@
+# Videor
+
+Videor is a local-first Windows desktop video editor written in Rust. It provides video preview, trim controls, playback-speed adjustment, and H.264 MP4 compression.
+
+## Requirements
+
+- Rust stable (`rustup` / Cargo; setup steps below)
+- FFmpeg and FFprobe available on `PATH`, or `ffmpeg.exe` and `ffprobe.exe` placed beside the Videor executable
+- On Windows, the Rust MSVC build tools (Visual Studio Build Tools) are also required
+
+The app does not use npm, Electron, a browser, or a remote service. FFmpeg and FFprobe are external tools.
+
+## Install FFmpeg on Windows
+
+FFprobe is included with FFmpeg. In PowerShell, install the FFmpeg package:
+
+```powershell
+winget install --id Gyan.FFmpeg.Shared --exact
+```
+
+When installation completes, **close and restart Videor** so it can pick up the updated `PATH`. In PowerShell, check that it can find both tools and show their locations:
+
+```powershell
+Get-Command ffmpeg, ffprobe | Select-Object Name, Source
+ffprobe -version
+```
+
+If `Get-Command` reports that `ffmpeg` or `ffprobe` cannot be found, the FFmpeg install folder is not on `PATH`. Find the folder containing `ffmpeg.exe` and `ffprobe.exe`, then add that folder to your user `PATH` using **Windows Settings → System → About → Advanced system settings → Environment Variables → User variables → Path → Edit → New**. Open a new PowerShell and restart Videor. Alternatively, copy both executables beside `videor.exe` (when running with `cargo run`, beside `target\debug\videor.exe`).
+
+## Install Rust on Windows
+
+Rustup is installed for your Windows user by default. This is enough to make `cargo` available in every terminal and project for that account; an all-users shared Rust installation is usually unnecessary.
+
+Open PowerShell and install Rustup if it is not already installed:
+
+```powershell
+winget install --id Rustlang.Rustup --exact
+```
+
+Close and reopen PowerShell (and fully restart VS Code if it was already open), then verify the tools:
+
+```powershell
+rustup --version
+rustc --version
+cargo --version
+```
+
+If PowerShell says the commands are not recognized, first check whether Rustup installed its executables:
+
+```powershell
+$cargoBin = Join-Path $HOME '.cargo\bin'
+Test-Path (Join-Path $cargoBin 'cargo.exe')
+```
+
+If that returns `True`, add the folder to your user `PATH` permanently:
+
+```powershell
+$cargoBin = Join-Path $HOME '.cargo\bin'
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$entries = @($userPath -split ';' | Where-Object { $_ })
+if (-not ($entries | Where-Object { $_.TrimEnd('\') -ieq $cargoBin.TrimEnd('\') })) {
+    $newPath = if ($userPath) { "$userPath;$cargoBin" } else { $cargoBin }
+    [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+}
+```
+
+Open a **new** PowerShell window after changing `PATH`. To use Cargo immediately in the current window without restarting it:
+
+```powershell
+$env:Path = "$(Join-Path $HOME '.cargo\bin');$env:Path"
+cargo --version
+```
+
+If `Test-Path` returns `False`, run the `winget install` command above and reopen PowerShell. Rust is installed per user; installing it for every Windows account is a separate, administrator-level setup and is not needed to build Videor.
+
+Rust alone is not enough to link a Windows executable. Rustup's default Windows target is MSVC, which needs Microsoft's linker (`link.exe`) and Windows SDK; `link.exe` is included with Visual Studio Build Tools, not a separate Rust download.
+
+Install **Visual Studio Build Tools 2022** and select the **Desktop development with C++** workload. Make sure the MSVC x64/x86 build tools and a Windows 10 or 11 SDK are selected. After installation, open **Developer PowerShell for VS 2022** or **x64 Native Tools Command Prompt for VS 2022**, then run:
+
+```powershell
+where.exe link
+cargo run
+```
+
+For VS Code, launch it from that Developer PowerShell (`code .`) so its integrated terminal and build tasks inherit the Visual Studio linker environment. A normal PowerShell can still report `link.exe not found` even after Build Tools are installed, because it may not have the Visual Studio environment set up. The previous build error in this workspace was this missing-linker issue.
+
+## Run from source
+
+```powershell
+cargo run
+```
+
+## Build a Windows executable
+
+```powershell
+cargo build --release
+```
+
+The executable is created at `target\release\videor.exe`. For a portable folder, copy `videor.exe` and the matching `ffmpeg.exe` and `ffprobe.exe` into the same folder. Alternatively, keep FFmpeg on `PATH`.
+
+The preview displays decoded still frames (and refreshes them while playing); it does not play audio. Export applies the selected trim, playback speed, and CRF quality preset.
+
+In VS Code, use **Run Videor** to launch from source or **Build Videor Windows executable** to create the release executable.
