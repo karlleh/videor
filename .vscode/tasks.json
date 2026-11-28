@@ -43,6 +43,16 @@
 			],
 			"isBackground": false,
 			"problemMatcher": []
+		},
+		{
+			"label": "Test Videor",
+			"type": "shell",
+			"command": "${env:USERPROFILE}\\.cargo\\bin\\cargo.exe",
+			"args": [
+				"test"
+			],
+			"isBackground": false,
+			"problemMatcher": []
 		}
 	]
 }

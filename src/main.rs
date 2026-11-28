@@ -14,10 +14,32 @@ use std::{
 };
 
 const SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
-const QUALITY: [(&str, &str, u8); 3] = [
-    ("High quality", "Sharper detail · larger file", 20),
-    ("Balanced", "Great quality · smaller file", 24),
-    ("Smaller file", "Compact · slight detail loss", 28),
+const QUALITY: [(&str, &str, u8, &str); 3] = [
+    ("High quality", "Sharper detail · larger file", 20, "slow"),
+    ("Balanced", "Great quality · smaller file", 24, "medium"),
+    (
+        "Smaller file",
+        "Compact · slight detail loss",
+        28,
+        "veryfast",
+    ),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VideoEncoder {
+    Auto,
+    Cpu,
+    Nvidia,
+    Amd,
+    Intel,
+}
+
+const ENCODERS: [(&str, &str, VideoEncoder); 5] = [
+    ("Automatic", "Best available hardware", VideoEncoder::Auto),
+    ("CPU (H.264)", "Most compatible", VideoEncoder::Cpu),
+    ("NVIDIA NVENC", "GPU accelerated", VideoEncoder::Nvidia),
+    ("AMD AMF", "GPU accelerated", VideoEncoder::Amd),
+    ("Intel QSV", "GPU accelerated", VideoEncoder::Intel),
 ];
 
 #[derive(Clone)]
@@ -50,6 +72,9 @@ struct VideorApp {
     active_clip: usize,
     speed: f64,
     quality: usize,
+    encoder: usize,
+    encoder_status: String,
+    available_encoders: Vec<VideoEncoder>,
     current_time: f64,
     playing: bool,
     last_tick: Instant,
@@ -65,6 +90,23 @@ struct VideorApp {
 
 impl Default for VideorApp {
     fn default() -> Self {
+        let available_encoders = available_h264_encoders();
+        let encoder_status = if available_encoders.len() == 1 {
+            "CPU H.264 encoder · no tested hardware encoder found".into()
+        } else {
+            let names = available_encoders
+                .iter()
+                .filter(|encoder| !matches!(encoder, VideoEncoder::Cpu))
+                .filter_map(|encoder| match encoder {
+                    VideoEncoder::Nvidia => Some("NVIDIA"),
+                    VideoEncoder::Amd => Some("AMD"),
+                    VideoEncoder::Intel => Some("Intel"),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("Available: {names}")
+        };
         Self {
             video: None,
             clips: Vec::new(),
@@ -72,6 +114,9 @@ impl Default for VideorApp {
             active_clip: 0,
             speed: 1.0,
             quality: 1,
+            encoder: 0,
+            encoder_status,
+            available_encoders,
             current_time: 0.0,
             playing: false,
             last_tick: Instant::now(),
@@ -162,6 +207,8 @@ impl VideorApp {
             clips: self.clips.clone(),
             speed: self.speed,
             crf: QUALITY[self.quality].2,
+            preset: QUALITY[self.quality].3,
+            encoder: ENCODERS[self.encoder].2,
         };
         let (event_tx, event_rx) = mpsc::channel();
         let (cancel_tx, cancel_rx) = mpsc::channel();
@@ -843,7 +890,7 @@ impl VideorApp {
                     .color(Color32::GRAY),
             );
             ui.add_space(5.0);
-            for (index, (title, subtitle, crf)) in QUALITY.iter().enumerate() {
+            for (index, (title, subtitle, crf, preset)) in QUALITY.iter().enumerate() {
                 ui.group(|ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -854,7 +901,7 @@ impl VideorApp {
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
-                                RichText::new(format!("CRF {crf}"))
+                                RichText::new(format!("{preset} · {crf}"))
                                     .size(9.0)
                                     .color(Color32::from_rgb(173, 205, 124)),
                             );
@@ -862,6 +909,41 @@ impl VideorApp {
                     });
                 });
             }
+
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new("ENCODER")
+                    .size(9.0)
+                    .strong()
+                    .color(Color32::GRAY),
+            );
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui| {
+                for (index, (title, _subtitle, encoder)) in ENCODERS.iter().enumerate() {
+                    let available = matches!(encoder, VideoEncoder::Auto | VideoEncoder::Cpu)
+                        || self.available_encoders.contains(encoder);
+                    if ui
+                        .add_enabled(
+                            available,
+                            egui::RadioButton::new(
+                                self.encoder == index,
+                                RichText::new(*title).size(10.0),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.encoder = index;
+                    }
+                    if index < ENCODERS.len() - 1 {
+                        ui.add_space(6.0);
+                    }
+                }
+            });
+            ui.label(
+                RichText::new(&self.encoder_status)
+                    .size(9.0)
+                    .color(Color32::GRAY),
+            );
 
             ui.add_space(12.0);
             egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -955,6 +1037,8 @@ struct ExportSettings {
     clips: Vec<Clip>,
     speed: f64,
     crf: u8,
+    preset: &'static str,
+    encoder: VideoEncoder,
 }
 
 fn inspect_video(path: &Path) -> Result<VideoInfo, String> {
@@ -1052,52 +1136,59 @@ fn run_export(settings: ExportSettings, events: Sender<ExportEvent>, cancel: Rec
         .output
         .with_file_name(format!(".{stem}-{}.tmp.mp4", std::process::id()));
     let duration = total_duration(&settings.clips) / settings.speed;
-    let mut filters = Vec::new();
-    let mut concat_inputs = Vec::new();
-    for (index, _) in settings.clips.iter().enumerate() {
-        filters.push(format!(
-            "[{index}:v:0]setpts=PTS-STARTPTS,setpts=PTS/{}[v{index}]",
-            settings.speed
-        ));
-        concat_inputs.push(format!("[v{index}]"));
-        if settings.video.has_audio {
-            filters.push(format!(
-                "[{index}:a:0]asetpts=PTS-STARTPTS,atempo={}[a{index}]",
-                settings.speed
-            ));
-            concat_inputs.push(format!("[a{index}]"));
-        }
-    }
-    let has_audio = settings.video.has_audio;
-    filters.push(format!(
-        "{}concat=n={}:v=1:a={}[vout]{}",
-        concat_inputs.join(""),
-        settings.clips.len(),
-        if has_audio { 1 } else { 0 },
-        if has_audio { "[aout]" } else { "" }
-    ));
-    let filter_graph = filters.join(";");
+    let copy_full_video = should_copy_full_video(&settings);
     let mut command = Command::new(ffmpeg_executable());
     command.args(["-y", "-hide_banner", "-loglevel", "error"]);
-    for clip in &settings.clips {
+    if copy_full_video {
+        command.arg("-i").arg(&settings.video.path);
+        command.args(["-map", "0:v:0", "-map", "0:a:0?"]);
+        command.args(["-c", "copy"]);
+    } else {
+        let mut filters = Vec::new();
+        let mut concat_inputs = Vec::new();
+        for (index, _) in settings.clips.iter().enumerate() {
+            filters.push(format!(
+                "[{index}:v:0]setpts=PTS-STARTPTS,setpts=PTS/{}[v{index}]",
+                settings.speed
+            ));
+            concat_inputs.push(format!("[v{index}]"));
+            if settings.video.has_audio {
+                filters.push(format!(
+                    "[{index}:a:0]asetpts=PTS-STARTPTS,atempo={}[a{index}]",
+                    settings.speed
+                ));
+                concat_inputs.push(format!("[a{index}]"));
+            }
+        }
+        let has_audio = settings.video.has_audio;
+        filters.push(format!(
+            "{}concat=n={}:v=1:a={}[vout]{}",
+            concat_inputs.join(""),
+            settings.clips.len(),
+            if has_audio { 1 } else { 0 },
+            if has_audio { "[aout]" } else { "" }
+        ));
+        let filter_graph = filters.join(";");
+        for clip in &settings.clips {
+            command
+                .arg("-ss")
+                .arg(format!("{:.3}", clip.start))
+                .arg("-t")
+                .arg(format!("{:.3}", clip.end - clip.start))
+                .arg("-i")
+                .arg(&settings.video.path);
+        }
         command
-            .arg("-ss")
-            .arg(format!("{:.3}", clip.start))
-            .arg("-t")
-            .arg(format!("{:.3}", clip.end - clip.start))
-            .arg("-i")
-            .arg(&settings.video.path);
+            .arg("-filter_complex")
+            .arg(filter_graph)
+            .args(["-map", "[vout]"]);
+        if has_audio {
+            command.args(["-map", "[aout]", "-c:a", "aac", "-b:a", "160k"]);
+        }
+        let encoder = select_h264_encoder(settings.encoder);
+        command_video_encoder(&mut command, encoder, settings.crf, settings.preset);
     }
     command
-        .arg("-filter_complex")
-        .arg(filter_graph)
-        .args(["-map", "[vout]"]);
-    if has_audio {
-        command.args(["-map", "[aout]", "-c:a", "aac", "-b:a", "160k"]);
-    }
-    command
-        .args(["-c:v", "libx264", "-preset", "medium", "-crf"])
-        .arg(settings.crf.to_string())
         .args(["-movflags", "+faststart", "-progress", "pipe:1", "-nostats"])
         .arg(&temporary)
         .stdout(Stdio::piped())
@@ -1209,6 +1300,131 @@ fn ffmpeg_executable() -> PathBuf {
 
 fn ffprobe_executable() -> PathBuf {
     adjacent_executable("ffprobe.exe").unwrap_or_else(|| PathBuf::from("ffprobe"))
+}
+
+fn available_h264_encoders() -> Vec<VideoEncoder> {
+    let mut available = vec![VideoEncoder::Cpu];
+    for (name, encoder) in [
+        ("h264_nvenc", VideoEncoder::Nvidia),
+        ("h264_amf", VideoEncoder::Amd),
+        ("h264_qsv", VideoEncoder::Intel),
+    ] {
+        if probe_h264_encoder(name) {
+            available.push(encoder);
+        }
+    }
+    available
+}
+
+fn should_copy_full_video(settings: &ExportSettings) -> bool {
+    should_copy_full_video_range(&settings.clips, settings.speed, settings.video.duration)
+}
+
+fn should_copy_full_video_range(clips: &[Clip], speed: f64, duration: f64) -> bool {
+    clips.len() == 1
+        && (speed - 1.0).abs() < f64::EPSILON
+        && (clips[0].start - 0.0).abs() < f64::EPSILON
+        && (clips[0].end - duration).abs() < 0.001
+}
+
+fn probe_h264_encoder(name: &str) -> bool {
+    let output = Command::new(ffmpeg_executable())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:size=256x256:duration=0.1:rate=1",
+            "-frames:v",
+            "1",
+            "-c:v",
+            name,
+            "-pix_fmt",
+            "yuv420p",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output();
+    output
+        .map(|result| result.status.success())
+        .unwrap_or(false)
+}
+
+fn select_h264_encoder(preference: VideoEncoder) -> VideoEncoder {
+    match preference {
+        VideoEncoder::Nvidia if probe_h264_encoder("h264_nvenc") => VideoEncoder::Nvidia,
+        VideoEncoder::Amd if probe_h264_encoder("h264_amf") => VideoEncoder::Amd,
+        VideoEncoder::Intel if probe_h264_encoder("h264_qsv") => VideoEncoder::Intel,
+        VideoEncoder::Auto => {
+            for encoder in [
+                ("h264_nvenc", VideoEncoder::Nvidia),
+                ("h264_amf", VideoEncoder::Amd),
+                ("h264_qsv", VideoEncoder::Intel),
+            ] {
+                if probe_h264_encoder(encoder.0) {
+                    return encoder.1;
+                }
+            }
+            VideoEncoder::Cpu
+        }
+        VideoEncoder::Cpu => VideoEncoder::Cpu,
+        _ => VideoEncoder::Cpu,
+    }
+}
+
+fn command_video_encoder(command: &mut Command, encoder: VideoEncoder, crf: u8, preset: &str) {
+    match encoder {
+        VideoEncoder::Nvidia => {
+            let nvenc_preset = match preset {
+                "slow" => "p7",
+                "veryfast" => "p1",
+                _ => "p4",
+            };
+            command
+                .args(["-c:v", "h264_nvenc", "-preset"])
+                .arg(nvenc_preset)
+                .args(["-tune", "hq", "-rc", "vbr", "-cq"])
+                .arg(crf.to_string());
+        }
+        VideoEncoder::Amd => {
+            let amf_quality = match preset {
+                "slow" => "quality",
+                "veryfast" => "speed",
+                _ => "balanced",
+            };
+            command
+                .args(["-c:v", "h264_amf", "-quality"])
+                .arg(amf_quality)
+                .args(["-rc", "cqp", "-qp_i"])
+                .arg(crf.to_string())
+                .args(["-qp_p"])
+                .arg(crf.to_string())
+                .args(["-qp_b"])
+                .arg(crf.to_string());
+        }
+        VideoEncoder::Intel => {
+            let qsv_preset = match preset {
+                "slow" => "slow",
+                "veryfast" => "veryfast",
+                _ => "medium",
+            };
+            command
+                .args(["-c:v", "h264_qsv", "-preset"])
+                .arg(qsv_preset)
+                .args(["-global_quality"])
+                .arg(crf.to_string());
+        }
+        VideoEncoder::Cpu | VideoEncoder::Auto => {
+            command
+                .args(["-c:v", "libx264", "-preset"])
+                .arg(preset)
+                .args(["-crf"])
+                .arg(crf.to_string());
+        }
+    }
 }
 
 fn adjacent_executable(name: &str) -> Option<PathBuf> {
@@ -1375,5 +1591,31 @@ mod tests {
         assert_eq!(app.active_clip, 1);
         assert_eq!(app.selected_clip, Some(1));
         assert_eq!(app.current_time, 21.0);
+    }
+
+    #[test]
+    fn full_unchanged_video_uses_the_stream_copy_fast_path() {
+        let clips = vec![Clip {
+            start: 0.0,
+            end: 12.0,
+        }];
+
+        assert!(should_copy_full_video_range(&clips, 1.0, 12.0));
+        assert!(!should_copy_full_video_range(&clips, 1.25, 12.0));
+        assert!(!should_copy_full_video_range(
+            &[Clip {
+                start: 1.0,
+                end: 12.0
+            }],
+            1.0,
+            12.0,
+        ));
+    }
+
+    #[test]
+    fn compression_presets_include_a_speed_value() {
+        assert_eq!(QUALITY[0].3, "slow");
+        assert_eq!(QUALITY[1].3, "medium");
+        assert_eq!(QUALITY[2].3, "veryfast");
     }
 }

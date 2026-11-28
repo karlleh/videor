@@ -100,4 +100,19 @@ The executable is created at `target\release\videor.exe`. For a portable folder,
 
 The preview displays decoded still frames (and refreshes them while playing); it does not play audio. Use **Hide preview** to pause preview-frame extraction when you do not need the screen, then select **Show preview** to resume. This can improve editor responsiveness and reduce resource contention during export, but does not directly make FFmpeg's encoding faster. Use the timeline's split, delete, and reorder controls to define the final output; export uses those timeline clips in their displayed order and applies the playback speed and CRF quality preset.
 
+Export performance
+
+- Automatic encoder selection probes for working NVIDIA NVENC, AMD AMF, and Intel QSV encoders and falls back to software H.264.
+- The compression presets use slower encoding for high quality, medium encoding for a balanced result, and very-fast encoding for a smaller file.
+- An untouched, 1× export reuses the source streams without transcoding. Clips, speed changes, and reordered timelines still use FFmpeg filtering and encoding.
+
+If NVIDIA NVENC is missing from the encoder options, verify both the FFmpeg build and driver:
+
+```powershell
+ffmpeg -hide_banner -encoders | findstr /i "h264_nvenc"
+ffmpeg -hide_banner -f lavfi -i "color=c=black:size=256x256:duration=0.1:rate=1" -frames:v 1 -c:v h264_nvenc -f null -
+```
+
+The first command should list `h264_nvenc`. The second should complete without an encoder or CUDA initialization error. If the encoder is listed but the test fails, update or repair the NVIDIA display driver and restart Windows. Videor detects encoders when it starts, so restart it after changing FFmpeg or the GPU driver.
+
 In VS Code, use **Run Videor** to launch from source or **Build Videor Windows executable** to create the release executable.
