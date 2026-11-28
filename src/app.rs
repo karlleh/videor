@@ -83,6 +83,8 @@ pub(crate) struct VideorApp {
     export_rx: Option<Receiver<ExportEvent>>,
     cancel_tx: Option<Sender<()>>,
     export_progress: Option<f32>,
+    export_started_at: Option<Instant>,
+    export_elapsed: Option<Duration>,
     message: Option<(String, bool)>,
     last_dropped_path: Option<PathBuf>,
 }
@@ -126,6 +128,8 @@ impl Default for VideorApp {
             export_rx: None,
             cancel_tx: None,
             export_progress: None,
+            export_started_at: None,
+            export_elapsed: None,
             message: None,
             last_dropped_path: None,
         }
@@ -236,6 +240,8 @@ impl VideorApp {
         self.export_rx = Some(event_rx);
         self.cancel_tx = Some(cancel_tx);
         self.export_progress = Some(0.0);
+        self.export_started_at = Some(Instant::now());
+        self.export_elapsed = None;
         self.message = None;
     }
 
@@ -260,9 +266,13 @@ impl VideorApp {
             }
         }
         if finished {
+            self.export_elapsed = self
+                .export_started_at
+                .map(|started_at| started_at.elapsed());
             self.export_rx = None;
             self.cancel_tx = None;
             self.export_progress = None;
+            self.export_started_at = None;
         }
     }
 
@@ -1028,6 +1038,13 @@ impl VideorApp {
                 .clicked()
             {
                 self.export();
+            }
+            if let Some(elapsed) = self
+                .export_started_at
+                .map(|started_at| started_at.elapsed())
+                .or(self.export_elapsed)
+            {
+                ui.label(format!("Elapsed: {}", format_time(elapsed.as_secs_f64())));
             }
             ui.add_space(6.0);
             ui.label(
