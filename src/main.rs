@@ -341,12 +341,6 @@ impl eframe::App for VideorApp {
                         .strong()
                         .color(Color32::from_rgb(199, 243, 107)),
                 );
-                ui.separator();
-                ui.label(
-                    RichText::new("MY WORKSPACE")
-                        .size(10.0)
-                        .color(Color32::from_rgb(150, 156, 151)),
-                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         RichText::new("🔒  Files stay on your device")
@@ -356,41 +350,6 @@ impl eframe::App for VideorApp {
                 });
             });
         });
-
-        egui::SidePanel::left("sidebar")
-            .default_width(170.0)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.add_space(20.0);
-                ui.label(
-                    RichText::new("WORKSPACE")
-                        .size(10.0)
-                        .strong()
-                        .color(Color32::GRAY),
-                );
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("◧  Video editor")
-                        .size(13.0)
-                        .color(Color32::from_rgb(207, 238, 159)),
-                );
-                if ui.button("📂  Open a video").clicked() {
-                    self.choose_video();
-                }
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    ui.label(
-                        RichText::new("VIDEOR · EARLY ACCESS")
-                            .size(9.0)
-                            .color(Color32::DARK_GRAY),
-                    );
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("Quick edits, processed locally.")
-                            .size(10.0)
-                            .color(Color32::GRAY),
-                    );
-                });
-            });
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
