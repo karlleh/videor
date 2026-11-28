@@ -61,6 +61,30 @@
 			"isBackground": false,
 			"problemMatcher": [],
 			"group": "test"
+		},
+		{
+			"label": "Build Videor",
+			"type": "shell",
+			"command": "cargo",
+			"args": [
+				"test"
+			],
+			"isBackground": false,
+			"problemMatcher": [
+				"$gcc"
+			]
+		},
+		{
+			"label": "Build 1080p Videor",
+			"type": "shell",
+			"command": "cargo",
+			"args": [
+				"test"
+			],
+			"isBackground": false,
+			"problemMatcher": [
+				"$gcc"
+			]
 		}
 	]
 }

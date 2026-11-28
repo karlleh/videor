@@ -3,14 +3,15 @@ use egui::{Color32, RichText, TextureHandle, Vec2};
 use serde_json::Value;
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::mpsc::{self, Receiver, Sender, SyncSender},
     thread,
     time::{Duration, Instant},
 };
 
+const PREVIEW_WIDTH: u32 = 960;
 const SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 const QUALITY: [(&str, &str, u8, &str); 3] = [
     ("High quality", "Sharper detail · larger file", 20, "slow"),
@@ -48,6 +49,8 @@ struct VideoInfo {
     size: u64,
     width: u32,
     height: u32,
+    frame_rate: f64,
+    rotation: f64,
     has_audio: bool,
 }
 
@@ -61,6 +64,30 @@ enum ExportEvent {
     Progress(f32),
     Finished(PathBuf, u64),
     Failed(String),
+}
+
+enum PreviewCommand {
+    Start {
+        generation: u64,
+        path: PathBuf,
+        time: f64,
+        speed: f64,
+        width: u32,
+        height: u32,
+    },
+    Stop,
+}
+
+struct PreviewFrame {
+    generation: u64,
+    pixels: Vec<u8>,
+    width: usize,
+    height: usize,
+}
+
+struct PreviewDecoderError {
+    generation: u64,
+    message: String,
 }
 
 pub(crate) struct VideorApp {
@@ -80,6 +107,11 @@ pub(crate) struct VideorApp {
     last_preview_time: Option<f64>,
     preview: Option<TextureHandle>,
     preview_error: Option<String>,
+    preview_generation: u64,
+    preview_command_tx: Sender<PreviewCommand>,
+    preview_frame_rx: Receiver<PreviewFrame>,
+    preview_error_rx: Receiver<PreviewDecoderError>,
+    preview_height: f32,
     export_rx: Option<Receiver<ExportEvent>>,
     cancel_tx: Option<Sender<()>>,
     export_progress: Option<f32>,
@@ -91,6 +123,7 @@ pub(crate) struct VideorApp {
 
 impl Default for VideorApp {
     fn default() -> Self {
+        let (preview_command_tx, preview_frame_rx, preview_error_rx) = create_preview_decoder();
         let available_encoders = available_h264_encoders();
         let encoder_status = if available_encoders.len() == 1 {
             "CPU H.264 encoder · no tested hardware encoder found".into()
@@ -125,6 +158,11 @@ impl Default for VideorApp {
             last_preview_time: None,
             preview: None,
             preview_error: None,
+            preview_generation: 0,
+            preview_command_tx,
+            preview_frame_rx,
+            preview_error_rx,
+            preview_height: 650.0,
             export_rx: None,
             cancel_tx: None,
             export_progress: None,
@@ -137,9 +175,43 @@ impl Default for VideorApp {
 }
 
 impl VideorApp {
+    fn start_preview_decoder(&mut self) {
+        if !self.playing || !self.preview_visible {
+            return;
+        }
+        let Some(video) = self.video.as_ref() else {
+            return;
+        };
+        let (width, height) = preview_dimensions(video);
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        self.preview_error = None;
+        if self
+            .preview_command_tx
+            .send(PreviewCommand::Start {
+                generation: self.preview_generation,
+                path: video.path.clone(),
+                time: self.current_time,
+                speed: self.speed,
+                width,
+                height,
+            })
+            .is_err()
+        {
+            self.preview_error = Some("The preview decoder is no longer available.".into());
+        }
+    }
+
+    fn stop_preview_decoder(&mut self) {
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        if self.preview_command_tx.send(PreviewCommand::Stop).is_err() {
+            self.preview_error = Some("The preview decoder is no longer available.".into());
+        }
+    }
+
     fn open_video(&mut self, path: PathBuf) {
         match inspect_video(&path) {
             Ok(video) => {
+                self.stop_preview_decoder();
                 self.clips = vec![Clip {
                     start: 0.0,
                     end: video.duration,
@@ -280,14 +352,23 @@ impl VideorApp {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
-        if !self.playing || self.clips.is_empty() {
+        if !self.playing {
+            return;
+        }
+        if self.clips.is_empty() {
+            self.playing = false;
+            self.stop_preview_decoder();
+            self.last_preview_time = None;
             return;
         }
 
+        let previous_clip = self.active_clip;
         let mut remaining = elapsed * self.speed;
         while remaining > 0.0 {
             let Some(clip) = self.clips.get(self.active_clip).copied() else {
                 self.playing = false;
+                self.stop_preview_decoder();
+                self.last_preview_time = None;
                 return;
             };
             if self.current_time < clip.start || self.current_time >= clip.end {
@@ -308,6 +389,13 @@ impl VideorApp {
                 self.playing = false;
                 break;
             }
+        }
+
+        if self.playing && self.active_clip != previous_clip {
+            self.start_preview_decoder();
+        } else if !self.playing {
+            self.stop_preview_decoder();
+            self.last_preview_time = None;
         }
     }
 
@@ -347,6 +435,7 @@ impl VideorApp {
         self.active_clip = next;
         self.current_time = self.clips[next].start;
         self.playing = false;
+        self.stop_preview_decoder();
         self.last_preview_time = None;
     }
 
@@ -363,6 +452,9 @@ impl VideorApp {
                 self.selected_clip = Some(index);
                 self.current_time = clip.start + position.min(duration);
                 self.last_preview_time = None;
+                if self.playing {
+                    self.start_preview_decoder();
+                }
                 return;
             }
             position -= duration;
@@ -370,15 +462,45 @@ impl VideorApp {
     }
 
     fn update_preview(&mut self, ctx: &egui::Context) {
-        if !self.preview_visible {
+        let mut latest_frame = None;
+        while let Ok(frame) = self.preview_frame_rx.try_recv() {
+            if frame.generation == self.preview_generation && self.preview_visible && self.playing {
+                latest_frame = Some(frame);
+            }
+        }
+        while let Ok(error) = self.preview_error_rx.try_recv() {
+            if error.generation == self.preview_generation {
+                self.preview_error = Some(error.message);
+                self.preview = None;
+            }
+        }
+
+        if let Some(frame) = latest_frame {
+            let size = [frame.width, frame.height];
+            let color_image = egui::ColorImage::from_rgba_unmultiplied(size, &frame.pixels);
+            if let Some(preview) = &mut self.preview {
+                preview.set(color_image, egui::TextureOptions::LINEAR);
+            } else {
+                self.preview = Some(ctx.load_texture(
+                    "video-preview",
+                    color_image,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+            self.preview_error = None;
+            self.last_preview_time = Some(self.current_time);
+        }
+
+        if !self.preview_visible || self.playing {
             return;
         }
+
         let Some(video) = self.video.as_ref() else {
             return;
         };
         let needs_preview = self
             .last_preview_time
-            .map(|last| (self.current_time - last).abs() >= 0.2)
+            .map(|last| (self.current_time - last).abs() >= 1.0 / video.frame_rate)
             .unwrap_or(true);
         if !needs_preview {
             return;
@@ -391,18 +513,26 @@ impl VideorApp {
                     let size = [image.width() as usize, image.height() as usize];
                     let color_image =
                         egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
-                    self.preview = Some(ctx.load_texture(
-                        "video-preview",
-                        color_image,
-                        egui::TextureOptions::LINEAR,
-                    ));
+                    if let Some(preview) = &mut self.preview {
+                        preview.set(color_image, egui::TextureOptions::LINEAR);
+                    } else {
+                        self.preview = Some(ctx.load_texture(
+                            "video-preview",
+                            color_image,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
                     self.preview_error = None;
                 }
                 Err(error) => {
-                    self.preview_error = Some(format!("Could not decode preview frame: {error}"))
+                    self.preview = None;
+                    self.preview_error = Some(format!("Could not decode preview frame: {error}"));
                 }
             },
-            Err(error) => self.preview_error = Some(error),
+            Err(error) => {
+                self.preview = None;
+                self.preview_error = Some(error);
+            }
         }
         self.last_preview_time = Some(self.current_time);
     }
@@ -466,7 +596,11 @@ impl eframe::App for VideorApp {
                 ui.allocate_ui_with_layout(
                     Vec2::new(left_width, ui.available_height()),
                     egui::Layout::top_down(egui::Align::Min),
-                    |ui| self.show_editor(ui),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(ui.available_height())
+                            .show(ui, |ui| self.show_editor(ui));
+                    },
                 );
                 ui.add_space(14.0);
                 ui.allocate_ui_with_layout(
@@ -477,11 +611,24 @@ impl eframe::App for VideorApp {
             });
         });
 
-        if self.playing || self.export_progress.is_some() {
+        if self.playing {
+            let frame_rate = self
+                .video
+                .as_ref()
+                .map(|video| video.frame_rate * self.speed)
+                .unwrap_or(30.0);
+            ctx.request_repaint_after(Duration::from_secs_f64(1.0 / frame_rate));
+        } else if self.export_progress.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
+    }
+}
+
+impl Drop for VideorApp {
+    fn drop(&mut self) {
+        let _ = self.preview_command_tx.send(PreviewCommand::Stop);
     }
 }
 
@@ -645,6 +792,7 @@ impl VideorApp {
                         self.active_clip = target;
                         self.current_time = self.clips[target].start;
                         self.playing = false;
+                        self.stop_preview_decoder();
                         self.last_preview_time = None;
                     }
                 }
@@ -702,13 +850,18 @@ impl VideorApp {
                     {
                         self.preview_visible = !self.preview_visible;
                         if !self.preview_visible {
+                            if self.playing {
+                                self.stop_preview_decoder();
+                            }
                             self.preview = None;
+                        } else if self.playing {
+                            self.start_preview_decoder();
                         }
                         self.last_preview_time = None;
                     }
                     if let Some(video) = &self.video {
                         ui.label(
-                            RichText::new(format!("{} × {}", video.width, video.height))
+                            RichText::new(format!("Source: {} × {}", video.width, video.height))
                                 .size(10.0)
                                 .color(Color32::GRAY),
                         );
@@ -717,10 +870,9 @@ impl VideorApp {
             });
             if self.preview_visible {
                 ui.add_space(6.0);
-                let preview_size = Vec2::new(
-                    ui.available_width(),
-                    (ui.available_height() * 0.53).clamp(210.0, 350.0),
-                );
+                self.preview_height =
+                    self.preview_height.clamp(220.0, 1350.0);
+                let preview_size = Vec2::new(ui.available_width(), self.preview_height);
                 let preview = egui::Frame::new()
                     .fill(Color32::from_rgb(11, 12, 13))
                     .stroke(egui::Stroke::new(1.0_f32, Color32::from_gray(43)))
@@ -800,6 +952,28 @@ impl VideorApp {
                         Color32::from_rgb(199, 243, 107),
                     );
                 }
+                ui.add_space(4.0);
+                let (resize_rect, resize_response) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), egui::Sense::drag());
+                if resize_response.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                }
+                if resize_response.dragged() {
+                    self.preview_height = (self.preview_height + resize_response.drag_delta().y)
+                        .clamp(220.0, 1350.0);
+                }
+                ui.painter().hline(
+                    resize_rect.x_range(),
+                    resize_rect.center().y,
+                    egui::Stroke::new(1.0_f32, Color32::from_gray(58)),
+                );
+                ui.painter().text(
+                    resize_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "⋮",
+                    egui::FontId::proportional(10.0),
+                    Color32::from_gray(170),
+                );
             } else {
                 ui.label(
                     RichText::new("Preview hidden · frame extraction is paused")
@@ -830,6 +1004,12 @@ impl VideorApp {
                     }
                     self.playing = !self.playing && !self.clips.is_empty();
                     self.last_tick = Instant::now();
+                    self.last_preview_time = None;
+                    if self.playing {
+                        self.start_preview_decoder();
+                    } else {
+                        self.stop_preview_decoder();
+                    }
                 }
                 ui.label(format!(
                     "{} / {}",
@@ -870,6 +1050,9 @@ impl VideorApp {
                         .clicked()
                     {
                         self.speed = speed;
+                        if self.playing {
+                            self.start_preview_decoder();
+                        }
                     }
                 }
             });
@@ -1070,7 +1253,7 @@ fn inspect_video(path: &Path) -> Result<VideoInfo, String> {
     let output = Command::new(ffprobe_executable())
         .args([
             "-v", "error", "-show_entries",
-            "format=duration:stream=codec_type,width,height", "-of", "json",
+            "format=duration:stream=codec_type,width,height,avg_frame_rate,r_frame_rate:stream_side_data=rotation", "-of", "json",
         ])
         .arg(path)
         .output()
@@ -1113,10 +1296,274 @@ fn inspect_video(path: &Path) -> Result<VideoInfo, String> {
         size,
         width: video_stream["width"].as_u64().unwrap_or(0) as u32,
         height: video_stream["height"].as_u64().unwrap_or(0) as u32,
+        frame_rate: parse_frame_rate(&video_stream["avg_frame_rate"])
+            .or_else(|| parse_frame_rate(&video_stream["r_frame_rate"]))
+            .unwrap_or(30.0),
+        rotation: parse_video_rotation(video_stream),
         has_audio: streams
             .iter()
             .any(|stream| stream["codec_type"].as_str() == Some("audio")),
     })
+}
+
+fn parse_frame_rate(value: &Value) -> Option<f64> {
+    let value = value.as_str()?;
+    let (numerator, denominator) = value.split_once('/')?;
+    let numerator = numerator.parse::<f64>().ok()?;
+    let denominator = denominator.parse::<f64>().ok()?;
+    let frame_rate = numerator / denominator;
+    (frame_rate.is_finite() && (0.001..=1000.0).contains(&frame_rate)).then_some(frame_rate)
+}
+
+fn parse_video_rotation(stream: &Value) -> f64 {
+    let side_data_rotation = stream["side_data_list"]
+        .as_array()
+        .and_then(|side_data| side_data.iter().find_map(|data| data["rotation"].as_f64()));
+    side_data_rotation
+        .or_else(|| {
+            stream["tags"]["rotate"]
+                .as_str()
+                .and_then(|rotation| rotation.parse::<f64>().ok())
+        })
+        .filter(|rotation| rotation.is_finite())
+        .unwrap_or(0.0)
+}
+
+fn preview_dimensions(video: &VideoInfo) -> (u32, u32) {
+    let normalized_rotation = video.rotation.rem_euclid(360.0);
+    let swaps_dimensions =
+        (normalized_rotation - 90.0).abs() < 1.0 || (normalized_rotation - 270.0).abs() < 1.0;
+    let (source_width, source_height) = if swaps_dimensions {
+        (video.height, video.width)
+    } else {
+        (video.width, video.height)
+    };
+    if source_width == 0 || source_height == 0 {
+        return (PREVIEW_WIDTH, 540);
+    }
+
+    let height = ((PREVIEW_WIDTH as f64 * source_height as f64 / source_width as f64 / 2.0).round()
+        * 2.0)
+        .clamp(2.0, 8192.0) as u32;
+    (PREVIEW_WIDTH, height)
+}
+
+fn create_preview_decoder() -> (
+    Sender<PreviewCommand>,
+    Receiver<PreviewFrame>,
+    Receiver<PreviewDecoderError>,
+) {
+    let (command_tx, command_rx) = mpsc::channel();
+    let (frame_tx, frame_rx) = mpsc::sync_channel(2);
+    let (error_tx, error_rx) = mpsc::channel();
+    thread::spawn(move || preview_decoder_worker(command_rx, frame_tx, error_tx));
+    (command_tx, frame_rx, error_rx)
+}
+
+fn take_latest_preview_command(
+    commands: &Receiver<PreviewCommand>,
+    mut command: PreviewCommand,
+) -> PreviewCommand {
+    while let Ok(next) = commands.try_recv() {
+        command = next;
+    }
+    command
+}
+
+fn preview_decoder_worker(
+    commands: Receiver<PreviewCommand>,
+    frames: SyncSender<PreviewFrame>,
+    errors: Sender<PreviewDecoderError>,
+) {
+    loop {
+        let Ok(command) = commands.recv() else {
+            break;
+        };
+        let mut command = take_latest_preview_command(&commands, command);
+        loop {
+            if matches!(command, PreviewCommand::Stop) {
+                break;
+            }
+            match run_preview_stream(&commands, &frames, &errors, command) {
+                Some(next) => command = next,
+                None => break,
+            }
+        }
+    }
+}
+
+fn run_preview_stream(
+    commands: &Receiver<PreviewCommand>,
+    frames: &SyncSender<PreviewFrame>,
+    errors: &Sender<PreviewDecoderError>,
+    request: PreviewCommand,
+) -> Option<PreviewCommand> {
+    let PreviewCommand::Start {
+        generation,
+        path,
+        time,
+        speed,
+        width,
+        height,
+    } = request
+    else {
+        return Some(request);
+    };
+    let frame_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4));
+    let Some(frame_len) = frame_len else {
+        let _ = errors.send(PreviewDecoderError {
+            generation,
+            message: "The preview frame size is invalid.".into(),
+        });
+        return None;
+    };
+
+    let mut child = match Command::new(ffmpeg_executable())
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss"])
+        .arg(format!("{time:.6}"))
+        .args(["-readrate"])
+        .arg(format!("{speed:.3}"))
+        .arg("-i")
+        .arg(path)
+        .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-vf"])
+        .arg(format!("scale={width}:{height},format=rgba"))
+        .args(["-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = errors.send(PreviewDecoderError {
+                generation,
+                message: format!(
+                    "Could not start FFmpeg for preview playback. Install FFmpeg or place ffmpeg.exe beside Videor.\n{error}"
+                ),
+            });
+            return None;
+        }
+    };
+
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = errors.send(PreviewDecoderError {
+            generation,
+            message: "FFmpeg did not provide a preview output stream.".into(),
+        });
+        return None;
+    };
+    let Some(mut stderr) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = errors.send(PreviewDecoderError {
+            generation,
+            message: "FFmpeg did not provide a preview error stream.".into(),
+        });
+        return None;
+    };
+
+    let frame_sender = frames.clone();
+    let frame_reader = thread::spawn(move || loop {
+        let mut pixels = vec![0; frame_len];
+        if stdout.read_exact(&mut pixels).is_err() {
+            break;
+        }
+        let frame = PreviewFrame {
+            generation,
+            pixels,
+            width: width as usize,
+            height: height as usize,
+        };
+        match frame_sender.try_send(frame) {
+            Ok(()) | Err(mpsc::TrySendError::Full(_)) => {}
+            Err(mpsc::TrySendError::Disconnected(_)) => break,
+        }
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut output = Vec::new();
+        let _ = stderr.read_to_end(&mut output);
+        output
+    });
+
+    loop {
+        match commands.recv_timeout(Duration::from_millis(10)) {
+            Ok(command) => {
+                let command = take_latest_preview_command(commands, command);
+                let _ = child.kill();
+                let _ = child.wait();
+                if frame_reader.join().is_err() {
+                    let _ = errors.send(PreviewDecoderError {
+                        generation,
+                        message: "The preview frame reader stopped unexpectedly.".into(),
+                    });
+                }
+                if stderr_reader.join().is_err() {
+                    let _ = errors.send(PreviewDecoderError {
+                        generation,
+                        message: "The preview error reader stopped unexpectedly.".into(),
+                    });
+                }
+                return Some(command);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = frame_reader.join();
+                let _ = stderr_reader.join();
+                return None;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if frame_reader.join().is_err() {
+                    let _ = errors.send(PreviewDecoderError {
+                        generation,
+                        message: "The preview frame reader stopped unexpectedly.".into(),
+                    });
+                }
+                let stderr = match stderr_reader.join() {
+                    Ok(stderr) => stderr,
+                    Err(_) => {
+                        let _ = errors.send(PreviewDecoderError {
+                            generation,
+                            message: "The preview error reader stopped unexpectedly.".into(),
+                        });
+                        Vec::new()
+                    }
+                };
+                if !status.success() {
+                    let detail = String::from_utf8_lossy(&stderr);
+                    let message = if detail.trim().is_empty() {
+                        format!("FFmpeg could not decode preview playback (status {status}).")
+                    } else {
+                        format!("Could not decode preview playback:\n{detail}")
+                    };
+                    let _ = errors.send(PreviewDecoderError {
+                        generation,
+                        message,
+                    });
+                }
+                return None;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = frame_reader.join();
+                let _ = stderr_reader.join();
+                let _ = errors.send(PreviewDecoderError {
+                    generation,
+                    message: format!("Could not monitor FFmpeg preview playback: {error}"),
+                });
+                return None;
+            }
+        }
+    }
 }
 
 fn extract_preview(path: &Path, time: f64) -> Result<Vec<u8>, String> {
@@ -1628,5 +2075,32 @@ mod tests {
         assert_eq!(QUALITY[0].3, "slow");
         assert_eq!(QUALITY[1].3, "medium");
         assert_eq!(QUALITY[2].3, "veryfast");
+    }
+
+    #[test]
+    fn frame_rate_parses_rational_values_and_rejects_invalid_values() {
+        let frame_rate = parse_frame_rate(&serde_json::json!("24000/1001")).unwrap();
+        assert!((frame_rate - 23.976).abs() < 0.001);
+        assert_eq!(parse_frame_rate(&serde_json::json!("0/0")), None);
+        assert_eq!(parse_frame_rate(&serde_json::json!("invalid")), None);
+    }
+
+    #[test]
+    fn preview_dimensions_follow_video_rotation() {
+        let mut video = VideoInfo {
+            path: PathBuf::new(),
+            name: String::new(),
+            duration: 1.0,
+            size: 0,
+            width: 1920,
+            height: 1080,
+            frame_rate: 30.0,
+            rotation: 0.0,
+            has_audio: false,
+        };
+        assert_eq!(preview_dimensions(&video), (960, 540));
+
+        video.rotation = 90.0;
+        assert_eq!(preview_dimensions(&video), (960, 1706));
     }
 }
