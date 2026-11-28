@@ -78,7 +78,7 @@ Rust alone is not enough to link a Windows executable. Rustup's default Windows 
 Install **Visual Studio Build Tools 2022** and select the **Desktop development with C++** workload. Make sure the MSVC x64/x86 build tools and a Windows 10 or 11 SDK are selected. After installation, open **Developer PowerShell for VS 2022** or **x64 Native Tools Command Prompt for VS 2022**, then run:
 
 ```powershell
-where.exe link
+Get-Command link.exe | Select-Object Name, Source
 cargo run
 ```
 
