@@ -53,6 +53,7 @@ struct VideorApp {
     current_time: f64,
     playing: bool,
     last_tick: Instant,
+    preview_visible: bool,
     last_preview_time: Option<f64>,
     preview: Option<TextureHandle>,
     preview_error: Option<String>,
@@ -74,6 +75,7 @@ impl Default for VideorApp {
             current_time: 0.0,
             playing: false,
             last_tick: Instant::now(),
+            preview_visible: true,
             last_preview_time: None,
             preview: None,
             preview_error: None,
@@ -291,6 +293,9 @@ impl VideorApp {
     }
 
     fn update_preview(&mut self, ctx: &egui::Context) {
+        if !self.preview_visible {
+            return;
+        }
         let Some(video) = self.video.as_ref() else {
             return;
         };
@@ -596,60 +601,6 @@ impl VideorApp {
                 5.0,
                 Color32::from_rgb(199, 243, 107),
             );
-
-            if let Some(index) = self.selected_clip.filter(|index| *index < self.clips.len()) {
-                let clip = self.clips[index];
-                ui.add_space(7.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Clip {} · source {} – {}",
-                        index + 1,
-                        format_time(clip.start),
-                        format_time(clip.end)
-                    ))
-                    .size(10.0)
-                    .color(Color32::LIGHT_GRAY),
-                );
-
-                let start_max = (self.clips[index].end - 0.1).max(0.0);
-                let start_changed = ui
-                    .add(
-                        egui::Slider::new(&mut self.clips[index].start, 0.0..=start_max).text("IN"),
-                    )
-                    .changed();
-                let end_min = (self.clips[index].start + 0.1).min(
-                    self.video
-                        .as_ref()
-                        .map(|video| video.duration)
-                        .unwrap_or(0.1),
-                );
-                let end_max = self
-                    .video
-                    .as_ref()
-                    .map(|video| video.duration)
-                    .unwrap_or(0.1);
-                let end_changed = ui
-                    .add(
-                        egui::Slider::new(&mut self.clips[index].end, end_min..=end_max)
-                            .text("OUT"),
-                    )
-                    .changed();
-                if start_changed || end_changed {
-                    let updated = self.clips[index];
-                    self.current_time = self.current_time.clamp(updated.start, updated.end);
-                    self.active_clip = index;
-                    self.playing = false;
-                    self.last_preview_time = None;
-                }
-                ui.label(
-                    RichText::new(format!(
-                        "Selected clip duration: {}",
-                        format_time(self.clips[index].end - self.clips[index].start)
-                    ))
-                    .size(10.0)
-                    .color(Color32::LIGHT_GRAY),
-                );
-            }
         });
     }
 
@@ -662,112 +613,134 @@ impl VideorApp {
                         .strong()
                         .color(Color32::from_rgb(199, 243, 107)),
                 );
-                if let Some(video) = &self.video {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(if self.preview_visible {
+                            "Hide preview"
+                        } else {
+                            "Show preview"
+                        })
+                        .clicked()
+                    {
+                        self.preview_visible = !self.preview_visible;
+                        if !self.preview_visible {
+                            self.preview = None;
+                        }
+                        self.last_preview_time = None;
+                    }
+                    if let Some(video) = &self.video {
                         ui.label(
                             RichText::new(format!("{} × {}", video.width, video.height))
                                 .size(10.0)
                                 .color(Color32::GRAY),
                         );
-                    });
-                }
-            });
-            ui.add_space(6.0);
-            let preview_size = Vec2::new(
-                ui.available_width(),
-                (ui.available_height() * 0.53).clamp(210.0, 350.0),
-            );
-            let preview = egui::Frame::new()
-                .fill(Color32::from_rgb(11, 12, 13))
-                .stroke(egui::Stroke::new(1.0_f32, Color32::from_gray(43)))
-                .corner_radius(egui::CornerRadius::same(5))
-                .show(ui, |ui| {
-                    ui.set_min_size(preview_size);
-                    ui.set_max_size(preview_size);
-                    if let Some(texture) = &self.preview {
-                        let source_size = texture.size_vec2();
-                        let scale =
-                            (preview_size.x / source_size.x).min(preview_size.y / source_size.y);
-                        let draw_size = source_size * scale;
-                        ui.centered_and_justified(|ui| {
-                            ui.add(egui::Image::new((texture.id(), draw_size)));
-                        });
-                    } else {
-                        ui.centered_and_justified(|ui| {
-                            ui.vertical_centered(|ui| {
-                                ui.label(
-                                    RichText::new("▣")
-                                        .size(29.0)
-                                        .color(Color32::from_rgb(170, 207, 97)),
-                                );
-                                ui.add_space(8.0);
-                                ui.label(
-                                    RichText::new(if self.video.is_some() {
-                                        "Preparing preview…"
-                                    } else {
-                                        "Drop a video here to get started"
-                                    })
-                                    .size(14.0)
-                                    .strong(),
-                                );
-                                ui.label(
-                                    RichText::new(self.preview_error.as_deref().unwrap_or(
-                                        "Or choose a local video file to begin editing.",
-                                    ))
-                                    .size(10.0)
-                                    .color(Color32::GRAY),
-                                );
-                                if self.video.is_none() && ui.button("Browse files").clicked() {
-                                    self.choose_video();
-                                }
-                            });
-                        });
                     }
                 });
-            let preview_rect = preview.response.rect;
-            let (has_hovered_files, pointer_pos, dropped_file) = ui.ctx().input(|input| {
-                let pointer_pos = input.pointer.hover_pos();
-                let dropped_file = pointer_pos
-                    .filter(|pos| preview_rect.contains(*pos))
-                    .and_then(|_| {
-                        input
-                            .raw
-                            .dropped_files
-                            .iter()
-                            .find_map(|file| file.path.clone())
-                    });
-                (
-                    !input.raw.hovered_files.is_empty(),
-                    pointer_pos,
-                    dropped_file,
-                )
             });
-            let is_dragging_over_preview = has_hovered_files
-                && pointer_pos
-                    .map(|pos| preview_rect.contains(pos))
-                    .unwrap_or(true);
-            if is_dragging_over_preview {
-                ui.painter().rect_filled(
-                    preview_rect,
-                    egui::CornerRadius::same(5),
-                    Color32::from_black_alpha(220),
+            if self.preview_visible {
+                ui.add_space(6.0);
+                let preview_size = Vec2::new(
+                    ui.available_width(),
+                    (ui.available_height() * 0.53).clamp(210.0, 350.0),
                 );
-                ui.painter().rect_stroke(
-                    preview_rect,
-                    egui::CornerRadius::same(5),
-                    egui::Stroke::new(2.0_f32, Color32::from_rgb(199, 243, 107)),
-                    egui::StrokeKind::Inside,
+                let preview = egui::Frame::new()
+                    .fill(Color32::from_rgb(11, 12, 13))
+                    .stroke(egui::Stroke::new(1.0_f32, Color32::from_gray(43)))
+                    .corner_radius(egui::CornerRadius::same(5))
+                    .show(ui, |ui| {
+                        ui.set_min_size(preview_size);
+                        ui.set_max_size(preview_size);
+                        if let Some(texture) = &self.preview {
+                            let source_size = texture.size_vec2();
+                            let scale = (preview_size.x / source_size.x)
+                                .min(preview_size.y / source_size.y);
+                            let draw_size = source_size * scale;
+                            ui.centered_and_justified(|ui| {
+                                ui.add(egui::Image::new((texture.id(), draw_size)));
+                            });
+                        } else {
+                            ui.centered_and_justified(|ui| {
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        RichText::new("▣")
+                                            .size(29.0)
+                                            .color(Color32::from_rgb(170, 207, 97)),
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new(if self.video.is_some() {
+                                            "Preparing preview…"
+                                        } else {
+                                            "Drop a video here to get started"
+                                        })
+                                        .size(14.0)
+                                        .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(self.preview_error.as_deref().unwrap_or(
+                                            "Or choose a local video file to begin editing.",
+                                        ))
+                                        .size(10.0)
+                                        .color(Color32::GRAY),
+                                    );
+                                    if self.video.is_none() && ui.button("Browse files").clicked() {
+                                        self.choose_video();
+                                    }
+                                });
+                            });
+                        }
+                    });
+                let preview_rect = preview.response.rect;
+                let (has_hovered_files, pointer_pos, dropped_file) = ui.ctx().input(|input| {
+                    let pointer_pos = input.pointer.hover_pos();
+                    let dropped_file = pointer_pos
+                        .filter(|pos| preview_rect.contains(*pos))
+                        .and_then(|_| {
+                            input
+                                .raw
+                                .dropped_files
+                                .iter()
+                                .find_map(|file| file.path.clone())
+                        });
+                    (
+                        !input.raw.hovered_files.is_empty(),
+                        pointer_pos,
+                        dropped_file,
+                    )
+                });
+                let is_dragging_over_preview = has_hovered_files
+                    && pointer_pos
+                        .map(|pos| preview_rect.contains(pos))
+                        .unwrap_or(true);
+                if is_dragging_over_preview {
+                    ui.painter().rect_filled(
+                        preview_rect,
+                        egui::CornerRadius::same(5),
+                        Color32::from_black_alpha(220),
+                    );
+                    ui.painter().rect_stroke(
+                        preview_rect,
+                        egui::CornerRadius::same(5),
+                        egui::Stroke::new(2.0_f32, Color32::from_rgb(199, 243, 107)),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().text(
+                        preview_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Drop video to open in the editor",
+                        egui::FontId::proportional(13.0),
+                        Color32::from_rgb(199, 243, 107),
+                    );
+                }
+                if let Some(path) = dropped_file {
+                    self.open_video(path);
+                }
+            } else {
+                ui.label(
+                    RichText::new("Preview hidden · frame extraction is paused")
+                        .size(10.0)
+                        .color(Color32::GRAY),
                 );
-                ui.painter().text(
-                    preview_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "Drop video to open in the editor",
-                    egui::FontId::proportional(13.0),
-                    Color32::from_rgb(199, 243, 107),
-                );
-            }
-            if let Some(path) = dropped_file {
-                self.open_video(path);
             }
             ui.horizontal(|ui| {
                 if ui
