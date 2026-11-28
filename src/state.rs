@@ -1,0 +1,145 @@
+use std::time::{Duration, Instant};
+
+use crate::export::ExportEvent;
+use crate::media::VideoInfo;
+use crate::preview::{PreviewCommand, PreviewDecoderError, PreviewFrame};
+use eframe::egui::TextureHandle;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Clip {
+    pub(crate) start: f64,
+    pub(crate) end: f64,
+}
+
+pub(crate) const SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+pub(crate) struct VideorApp {
+    pub(crate) video: Option<VideoInfo>,
+    pub(crate) clips: Vec<Clip>,
+    pub(crate) selected_clip: Option<usize>,
+    pub(crate) active_clip: usize,
+    pub(crate) speed: f64,
+    pub(crate) quality: usize,
+    pub(crate) encoder: usize,
+    pub(crate) encoder_status: String,
+    pub(crate) available_encoders: Vec<crate::export::VideoEncoder>,
+    pub(crate) current_time: f64,
+    pub(crate) playing: bool,
+    pub(crate) last_tick: Instant,
+    pub(crate) preview_visible: bool,
+    pub(crate) last_preview_time: Option<f64>,
+    pub(crate) preview: Option<TextureHandle>,
+    pub(crate) preview_error: Option<String>,
+    pub(crate) preview_generation: u64,
+    pub(crate) preview_command_tx: Sender<PreviewCommand>,
+    pub(crate) preview_frame_rx: Receiver<PreviewFrame>,
+    pub(crate) preview_error_rx: Receiver<PreviewDecoderError>,
+    pub(crate) preview_height: f32,
+    pub(crate) export_rx: Option<Receiver<ExportEvent>>,
+    pub(crate) cancel_tx: Option<Sender<()>>,
+    pub(crate) export_progress: Option<f32>,
+    pub(crate) export_started_at: Option<Instant>,
+    pub(crate) export_elapsed: Option<Duration>,
+    pub(crate) message: Option<(String, bool)>,
+    pub(crate) last_dropped_path: Option<PathBuf>,
+}
+
+impl Default for VideorApp {
+    fn default() -> Self {
+        let (preview_command_tx, preview_frame_rx, preview_error_rx) =
+            crate::preview::create_preview_decoder();
+        let available_encoders = crate::export::available_h264_encoders();
+        let encoder_status = if available_encoders.len() == 1 {
+            "CPU H.264 encoder · no tested hardware encoder found".into()
+        } else {
+            let names = available_encoders
+                .iter()
+                .filter(|encoder| !matches!(encoder, crate::export::VideoEncoder::Cpu))
+                .filter_map(|encoder| match encoder {
+                    crate::export::VideoEncoder::Nvidia => Some("NVIDIA"),
+                    crate::export::VideoEncoder::Amd => Some("AMD"),
+                    crate::export::VideoEncoder::Intel => Some("Intel"),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("Available: {names}")
+        };
+        Self {
+            video: None,
+            clips: Vec::new(),
+            selected_clip: None,
+            active_clip: 0,
+            speed: 1.0,
+            quality: 1,
+            encoder: 0,
+            encoder_status,
+            available_encoders,
+            current_time: 0.0,
+            playing: false,
+            last_tick: Instant::now(),
+            preview_visible: true,
+            last_preview_time: None,
+            preview: None,
+            preview_error: None,
+            preview_generation: 0,
+            preview_command_tx,
+            preview_frame_rx,
+            preview_error_rx,
+            preview_height: 650.0,
+            export_rx: None,
+            cancel_tx: None,
+            export_progress: None,
+            export_started_at: None,
+            export_elapsed: None,
+            message: None,
+            last_dropped_path: None,
+        }
+    }
+}
+
+pub(crate) fn total_duration(clips: &[Clip]) -> f64 {
+    clips
+        .iter()
+        .map(|clip| (clip.end - clip.start).max(0.0))
+        .sum()
+}
+
+pub(crate) fn reorder_clip(clips: &mut Vec<Clip>, from: usize, insertion: usize) -> Option<usize> {
+    if from >= clips.len() {
+        return None;
+    }
+    let target = if from < insertion {
+        insertion.saturating_sub(1)
+    } else {
+        insertion
+    }
+    .min(clips.len() - 1);
+    if from != target {
+        let clip = clips.remove(from);
+        clips.insert(target, clip);
+    }
+    Some(target)
+}
+
+pub(crate) fn format_time(seconds: f64) -> String {
+    let total = seconds.max(0.0) as u64;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    if hours > 0 {
+        format!("{hours:02}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
+pub(crate) fn format_size(bytes: u64) -> String {
+    if bytes < 1024 * 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}

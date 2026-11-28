@@ -1,6 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod export;
+mod media;
+mod preview;
+mod state;
+mod ui;
 
 use app::VideorApp;
 use eframe::egui;
