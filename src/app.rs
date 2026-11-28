@@ -884,8 +884,7 @@ impl VideorApp {
             });
             if self.preview_visible {
                 ui.add_space(6.0);
-                self.preview_height =
-                    self.preview_height.clamp(220.0, 1350.0);
+                self.preview_height = self.preview_height.clamp(220.0, 1350.0);
                 let preview_size = Vec2::new(ui.available_width(), self.preview_height);
                 let preview = egui::Frame::new()
                     .fill(Color32::from_rgb(11, 12, 13))
@@ -937,10 +936,7 @@ impl VideorApp {
                 let preview_rect = preview.response.rect;
                 let (has_hovered_files, pointer_pos) = ui.ctx().input(|input| {
                     let pointer_pos = input.pointer.hover_pos();
-                    (
-                        !input.raw.hovered_files.is_empty(),
-                        pointer_pos,
-                    )
+                    (!input.raw.hovered_files.is_empty(), pointer_pos)
                 });
                 let is_dragging_over_preview = has_hovered_files
                     && pointer_pos
@@ -967,14 +963,16 @@ impl VideorApp {
                     );
                 }
                 ui.add_space(4.0);
-                let (resize_rect, resize_response) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), egui::Sense::drag());
+                let (resize_rect, resize_response) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 12.0),
+                    egui::Sense::drag(),
+                );
                 if resize_response.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
                 }
                 if resize_response.dragged() {
-                    self.preview_height = (self.preview_height + resize_response.drag_delta().y)
-                        .clamp(220.0, 1350.0);
+                    self.preview_height =
+                        (self.preview_height + resize_response.drag_delta().y).clamp(220.0, 1350.0);
                 }
                 ui.painter().hline(
                     resize_rect.x_range(),
@@ -1630,31 +1628,9 @@ fn run_export(settings: ExportSettings, events: Sender<ExportEvent>, cancel: Rec
         command.args(["-map", "0:v:0", "-map", "0:a:0?"]);
         command.args(["-c", "copy"]);
     } else {
-        let mut filters = Vec::new();
-        let mut concat_inputs = Vec::new();
-        for (index, _) in settings.clips.iter().enumerate() {
-            filters.push(format!(
-                "[{index}:v:0]setpts=PTS-STARTPTS,setpts=PTS/{}[v{index}]",
-                settings.speed
-            ));
-            concat_inputs.push(format!("[v{index}]"));
-            if settings.video.has_audio {
-                filters.push(format!(
-                    "[{index}:a:0]asetpts=PTS-STARTPTS,atempo={}[a{index}]",
-                    settings.speed
-                ));
-                concat_inputs.push(format!("[a{index}]"));
-            }
-        }
         let has_audio = settings.video.has_audio;
-        filters.push(format!(
-            "{}concat=n={}:v=1:a={}[vout]{}",
-            concat_inputs.join(""),
-            settings.clips.len(),
-            if has_audio { 1 } else { 0 },
-            if has_audio { "[aout]" } else { "" }
-        ));
-        let filter_graph = filters.join(";");
+        let filter_graph =
+            build_export_filter_graph(settings.clips.len(), settings.speed, has_audio);
         for clip in &settings.clips {
             command
                 .arg("-ss")
@@ -1818,6 +1794,34 @@ fn should_copy_full_video_range(clips: &[Clip], speed: f64, duration: f64) -> bo
         && (speed - 1.0).abs() < f64::EPSILON
         && (clips[0].start - 0.0).abs() < f64::EPSILON
         && (clips[0].end - duration).abs() < 0.001
+}
+
+fn build_export_filter_graph(clip_count: usize, speed: f64, has_audio: bool) -> String {
+    if clip_count == 0 {
+        return String::new();
+    }
+
+    let mut filters = Vec::new();
+    let mut concat_inputs = Vec::new();
+    for index in 0..clip_count {
+        filters.push(format!(
+            "[{index}:v:0]setpts=PTS-STARTPTS,setpts=PTS/{speed:.6}[v{index}]"
+        ));
+        concat_inputs.push(format!("[v{index}]"));
+        if has_audio {
+            filters.push(format!(
+                "[{index}:a:0]asetpts=PTS-STARTPTS,atempo={speed:.6}[a{index}]"
+            ));
+            concat_inputs.push(format!("[a{index}]"));
+        }
+    }
+    filters.push(format!(
+        "{}concat=n={clip_count}:v=1:a={}[vout]{}",
+        concat_inputs.join(""),
+        if has_audio { 1 } else { 0 },
+        if has_audio { "[aout]" } else { "" }
+    ));
+    filters.join(";")
 }
 
 fn probe_h264_encoder(name: &str) -> bool {
@@ -2089,6 +2093,97 @@ mod tests {
             1.0,
             12.0,
         ));
+    }
+
+    #[test]
+    fn export_filter_graph_handles_multiple_clips_without_audio() {
+        let graph = build_export_filter_graph(2, 1.25, false);
+
+        assert!(graph.contains("[0:v:0]setpts=PTS-STARTPTS,setpts=PTS/1.250000[v0]"));
+        assert!(graph.contains("[1:v:0]setpts=PTS-STARTPTS,setpts=PTS/1.250000[v1]"));
+        assert!(graph.contains("[v0][v1]concat=n=2:v=1:a=0[vout]"));
+        assert!(!graph.contains("atempo"));
+        assert!(!graph.contains("[aout]"));
+    }
+
+    #[test]
+    fn export_filter_graph_interleaves_video_and_audio_for_concatenation() {
+        let graph = build_export_filter_graph(3, 0.5, true);
+
+        assert!(graph.contains("[0:a:0]asetpts=PTS-STARTPTS,atempo=0.500000[a0]"));
+        assert!(graph.contains("[1:a:0]asetpts=PTS-STARTPTS,atempo=0.500000[a1]"));
+        assert!(graph.contains("[2:a:0]asetpts=PTS-STARTPTS,atempo=0.500000[a2]"));
+        assert!(graph.contains("[v0][a0][v1][a1][v2][a2]concat=n=3:v=1:a=1[vout][aout]"));
+    }
+
+    #[test]
+    fn export_filter_graph_handles_an_empty_timeline() {
+        assert!(build_export_filter_graph(0, 1.0, true).is_empty());
+    }
+
+    #[test]
+    fn reorder_is_preserved_in_timeline_duration_and_seek() {
+        let mut clips = vec![
+            Clip {
+                start: 10.0,
+                end: 14.0,
+            },
+            Clip {
+                start: 20.0,
+                end: 24.0,
+            },
+        ];
+        reorder_clip(&mut clips, 0, 2);
+
+        assert_eq!(total_duration(&clips), 8.0);
+
+        let mut app = VideorApp::default();
+        app.clips = clips;
+        app.seek_timeline_position(5.0);
+
+        assert_eq!(app.active_clip, 1);
+        assert_eq!(app.current_time, 11.0);
+    }
+
+    #[test]
+    fn deleting_the_last_clip_keeps_a_valid_timeline_position() {
+        let mut app = VideorApp::default();
+        app.clips = vec![
+            Clip {
+                start: 2.0,
+                end: 4.0,
+            },
+            Clip {
+                start: 8.0,
+                end: 12.0,
+            },
+        ];
+        app.selected_clip = Some(1);
+
+        app.delete_selected_clip();
+
+        assert_eq!(app.clips.len(), 1);
+        assert_eq!(app.selected_clip, Some(0));
+        assert_eq!(app.active_clip, 0);
+        assert_eq!(app.current_time, 2.0);
+        assert!(!app.playing);
+    }
+
+    #[test]
+    fn export_duration_applies_timeline_duration_and_playback_speed() {
+        let clips = vec![
+            Clip {
+                start: 5.0,
+                end: 9.0,
+            },
+            Clip {
+                start: 20.0,
+                end: 24.0,
+            },
+        ];
+
+        assert_eq!(total_duration(&clips) / 2.0, 4.0);
+        assert_eq!(total_duration(&clips) / 0.5, 16.0);
     }
 
     #[test]
