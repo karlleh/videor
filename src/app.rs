@@ -84,6 +84,7 @@ pub(crate) struct VideorApp {
     cancel_tx: Option<Sender<()>>,
     export_progress: Option<f32>,
     message: Option<(String, bool)>,
+    last_dropped_path: Option<PathBuf>,
 }
 
 impl Default for VideorApp {
@@ -126,6 +127,7 @@ impl Default for VideorApp {
             cancel_tx: None,
             export_progress: None,
             message: None,
+            last_dropped_path: None,
         }
     }
 }
@@ -149,6 +151,26 @@ impl VideorApp {
                 self.video = Some(video);
             }
             Err(error) => self.message = Some((error, true)),
+        }
+    }
+
+    fn update_dropped_file(&mut self, ctx: &egui::Context) {
+        let dropped_path = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .find_map(|file| file.path.clone())
+        });
+
+        match dropped_path {
+            Some(path) => {
+                if self.last_dropped_path.as_ref() != Some(&path) {
+                    self.last_dropped_path = Some(path.clone());
+                    self.open_video(path);
+                }
+            }
+            None => self.last_dropped_path = None,
         }
     }
 
@@ -378,6 +400,7 @@ impl VideorApp {
 
 impl eframe::App for VideorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.update_dropped_file(ctx);
         self.update_export();
         self.update_playback();
         self.update_preview(ctx);
@@ -736,21 +759,11 @@ impl VideorApp {
                         }
                     });
                 let preview_rect = preview.response.rect;
-                let (has_hovered_files, pointer_pos, dropped_file) = ui.ctx().input(|input| {
+                let (has_hovered_files, pointer_pos) = ui.ctx().input(|input| {
                     let pointer_pos = input.pointer.hover_pos();
-                    let dropped_file = pointer_pos
-                        .filter(|pos| preview_rect.contains(*pos))
-                        .and_then(|_| {
-                            input
-                                .raw
-                                .dropped_files
-                                .iter()
-                                .find_map(|file| file.path.clone())
-                        });
                     (
                         !input.raw.hovered_files.is_empty(),
                         pointer_pos,
-                        dropped_file,
                     )
                 });
                 let is_dragging_over_preview = has_hovered_files
@@ -776,9 +789,6 @@ impl VideorApp {
                         egui::FontId::proportional(13.0),
                         Color32::from_rgb(199, 243, 107),
                     );
-                }
-                if let Some(path) = dropped_file {
-                    self.open_video(path);
                 }
             } else {
                 ui.label(
