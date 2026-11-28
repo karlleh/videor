@@ -118,3 +118,10 @@ ffmpeg -hide_banner -f lavfi -i "color=c=black:size=256x256:duration=0.1:rate=1"
 The first command should list `h264_nvenc`. The second should complete without an encoder or CUDA initialization error. If the encoder is listed but the test fails, update or repair the NVIDIA display driver and restart Windows. Videor detects encoders when it starts, so restart it after changing FFmpeg or the GPU driver.
 
 In VS Code, use **Run Videor** to launch from source or **Build Videor Windows executable** to create the release executable.
+
+## License
+
+Videor is dual-licensed under either the [MIT License](LICENSE-MIT) or the
+[Apache License, Version 2.0](LICENSE-APACHE), at your option. This applies to
+Videor's code; FFmpeg and other dependencies remain under their respective
+licenses. See the license files for the terms.
