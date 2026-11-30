@@ -1,0 +1,92 @@
+use super::*;
+
+fn command_arguments(command: &Command) -> Vec<String> {
+    command
+        .get_args()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn contains_pair(arguments: &[String], first: &str, second: &str) -> bool {
+    arguments
+        .windows(2)
+        .any(|pair| pair[0] == first && pair[1] == second)
+}
+
+#[test]
+fn codec_quality_settings_use_codec_appropriate_crf_ranges() {
+    assert_eq!(quality_settings(VideoCodec::H264, 1), (24, "medium"));
+    assert_eq!(quality_settings(VideoCodec::H265, 1), (28, "medium"));
+    assert_eq!(quality_settings(VideoCodec::Av1, 1), (33, "medium"));
+}
+
+#[test]
+fn h265_uses_x265_and_an_mp4_compatible_tag() {
+    let mut command = Command::new("ffmpeg");
+    command_video_codec(
+        &mut command,
+        VideoCodec::H265,
+        VideoEncoder::Cpu,
+        28,
+        "medium",
+    );
+
+    let arguments = command_arguments(&command);
+    assert!(contains_pair(&arguments, "-c:v", "libx265"));
+    assert!(contains_pair(&arguments, "-tag:v", "hvc1"));
+}
+
+#[test]
+fn av1_uses_svt_av1_rate_control_options() {
+    let mut command = Command::new("ffmpeg");
+    command_av1_encoder(&mut command, "libsvtav1", 33, "medium");
+
+    let arguments = command_arguments(&command);
+    assert!(contains_pair(&arguments, "-c:v", "libsvtav1"));
+    assert!(contains_pair(&arguments, "-crf", "33"));
+    assert!(contains_pair(&arguments, "-preset", "7"));
+}
+
+#[test]
+fn av1_uses_libaom_cpu_used_option_when_svt_is_unavailable() {
+    let mut command = Command::new("ffmpeg");
+    command_av1_encoder(&mut command, "libaom-av1", 33, "medium");
+
+    let arguments = command_arguments(&command);
+    assert!(contains_pair(&arguments, "-c:v", "libaom-av1"));
+    assert!(contains_pair(&arguments, "-cpu-used", "4"));
+    assert!(!arguments.iter().any(|argument| argument == "-preset"));
+}
+
+#[test]
+fn non_h264_full_video_exports_are_reencoded() {
+    let mut settings = ExportSettings {
+        video: VideoInfo {
+            path: PathBuf::new(),
+            name: String::new(),
+            duration: 12.0,
+            size: 0,
+            width: 1920,
+            height: 1080,
+            frame_rate: 30.0,
+            rotation: 0.0,
+            has_audio: false,
+        },
+        output: PathBuf::new(),
+        clips: vec![Clip {
+            start: 0.0,
+            end: 12.0,
+        }],
+        speed: 1.0,
+        crf: 24,
+        preset: "medium",
+        encoder: VideoEncoder::Cpu,
+        codec: VideoCodec::H264,
+    };
+
+    assert!(should_copy_full_video(&settings));
+    settings.codec = VideoCodec::H265;
+    assert!(!should_copy_full_video(&settings));
+    settings.codec = VideoCodec::Av1;
+    assert!(!should_copy_full_video(&settings));
+}
