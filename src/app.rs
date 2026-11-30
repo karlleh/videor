@@ -2,8 +2,8 @@ use eframe::egui;
 use std::{path::PathBuf, sync::mpsc, thread, time::Instant};
 
 use crate::export::{
-    build_export_filter_graph, should_copy_full_video_range, ExportEvent,
-    ExportSettings as ModuleExportSettings, ENCODERS, QUALITY,
+    build_export_filter_graph, quality_settings, should_copy_full_video_range, ExportEvent,
+    ExportSettings as ModuleExportSettings, CODECS, ENCODERS, QUALITY,
 };
 use crate::media::{parse_frame_rate, VideoInfo};
 use crate::preview::{preview_dimensions, PreviewCommand};
@@ -133,14 +133,17 @@ impl VideorApp {
             }
         }
 
+        let codec = CODECS[self.codec].2;
+        let (crf, preset) = quality_settings(codec, self.quality);
         let settings = ModuleExportSettings {
             video,
             output,
             clips: self.clips.clone(),
             speed: self.speed,
-            crf: QUALITY[self.quality].2,
-            preset: QUALITY[self.quality].3,
+            crf,
+            preset,
             encoder: ENCODERS[self.encoder].2,
+            codec,
         };
         let (event_tx, event_rx) = mpsc::channel();
         let (cancel_tx, cancel_rx) = mpsc::channel();

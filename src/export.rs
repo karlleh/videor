@@ -30,6 +30,19 @@ pub(crate) enum VideoEncoder {
     Intel,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VideoCodec {
+    H264,
+    H265,
+    Av1,
+}
+
+pub(crate) const CODECS: [(&str, &str, VideoCodec); 3] = [
+    ("H.264", "Most compatible", VideoCodec::H264),
+    ("H.265", "Smaller files", VideoCodec::H265),
+    ("AV1", "Most efficient · slower", VideoCodec::Av1),
+];
+
 pub(crate) const ENCODERS: [(&str, &str, VideoEncoder); 5] = [
     ("Automatic", "Best available hardware", VideoEncoder::Auto),
     ("CPU (H.264)", "Most compatible", VideoEncoder::Cpu),
@@ -52,6 +65,34 @@ pub(crate) struct ExportSettings {
     pub(crate) crf: u8,
     pub(crate) preset: &'static str,
     pub(crate) encoder: VideoEncoder,
+    pub(crate) codec: VideoCodec,
+}
+
+pub(crate) fn quality_settings(codec: VideoCodec, quality: usize) -> (u8, &'static str) {
+    let preset = QUALITY[quality].3;
+    let crf = match codec {
+        VideoCodec::H264 => QUALITY[quality].2,
+        VideoCodec::H265 => [24, 28, 32][quality],
+        VideoCodec::Av1 => [28, 33, 38][quality],
+    };
+    (crf, preset)
+}
+
+pub(crate) fn available_video_codecs() -> Vec<VideoCodec> {
+    let mut available = vec![VideoCodec::H264];
+    if probe_encoder("libx265") {
+        available.push(VideoCodec::H265);
+    }
+    if available_av1_encoder().is_some() {
+        available.push(VideoCodec::Av1);
+    }
+    available
+}
+
+fn available_av1_encoder() -> Option<&'static str> {
+    ["libsvtav1", "libaom-av1"]
+        .into_iter()
+        .find(|name| probe_encoder(name))
 }
 
 pub(crate) fn available_h264_encoders() -> Vec<VideoEncoder> {
@@ -61,7 +102,7 @@ pub(crate) fn available_h264_encoders() -> Vec<VideoEncoder> {
         ("h264_amf", VideoEncoder::Amd),
         ("h264_qsv", VideoEncoder::Intel),
     ] {
-        if probe_h264_encoder(name) {
+        if probe_encoder(name) {
             available.push(encoder);
         }
     }
@@ -69,7 +110,8 @@ pub(crate) fn available_h264_encoders() -> Vec<VideoEncoder> {
 }
 
 pub(crate) fn should_copy_full_video(settings: &ExportSettings) -> bool {
-    should_copy_full_video_range(&settings.clips, settings.speed, settings.video.duration)
+    settings.codec == VideoCodec::H264
+        && should_copy_full_video_range(&settings.clips, settings.speed, settings.video.duration)
 }
 
 pub(crate) fn should_copy_full_video_range(clips: &[Clip], speed: f64, duration: f64) -> bool {
@@ -106,7 +148,7 @@ pub(crate) fn build_export_filter_graph(clip_count: usize, speed: f64, has_audio
     filters.join(";")
 }
 
-fn probe_h264_encoder(name: &str) -> bool {
+fn probe_encoder(name: &str) -> bool {
     let output = command_without_console(ffmpeg_executable())
         .args([
             "-hide_banner",
@@ -134,16 +176,16 @@ fn probe_h264_encoder(name: &str) -> bool {
 
 fn select_h264_encoder(preference: VideoEncoder) -> VideoEncoder {
     match preference {
-        VideoEncoder::Nvidia if probe_h264_encoder("h264_nvenc") => VideoEncoder::Nvidia,
-        VideoEncoder::Amd if probe_h264_encoder("h264_amf") => VideoEncoder::Amd,
-        VideoEncoder::Intel if probe_h264_encoder("h264_qsv") => VideoEncoder::Intel,
+        VideoEncoder::Nvidia if probe_encoder("h264_nvenc") => VideoEncoder::Nvidia,
+        VideoEncoder::Amd if probe_encoder("h264_amf") => VideoEncoder::Amd,
+        VideoEncoder::Intel if probe_encoder("h264_qsv") => VideoEncoder::Intel,
         VideoEncoder::Auto => {
             for encoder in [
                 ("h264_nvenc", VideoEncoder::Nvidia),
                 ("h264_amf", VideoEncoder::Amd),
                 ("h264_qsv", VideoEncoder::Intel),
             ] {
-                if probe_h264_encoder(encoder.0) {
+                if probe_encoder(encoder.0) {
                     return encoder.1;
                 }
             }
@@ -154,7 +196,7 @@ fn select_h264_encoder(preference: VideoEncoder) -> VideoEncoder {
     }
 }
 
-fn command_video_encoder(command: &mut Command, encoder: VideoEncoder, crf: u8, preset: &str) {
+fn command_h264_encoder(command: &mut Command, encoder: VideoEncoder, crf: u8, preset: &str) {
     match encoder {
         VideoEncoder::Nvidia => {
             let nvenc_preset = match preset {
@@ -206,15 +248,167 @@ fn command_video_encoder(command: &mut Command, encoder: VideoEncoder, crf: u8, 
     }
 }
 
+fn command_video_codec(
+    command: &mut Command,
+    codec: VideoCodec,
+    encoder: VideoEncoder,
+    crf: u8,
+    preset: &str,
+) {
+    match codec {
+        VideoCodec::H264 => {
+            let encoder = select_h264_encoder(encoder);
+            command_h264_encoder(command, encoder, crf, preset);
+        }
+        VideoCodec::H265 => {
+            command
+                .args(["-c:v", "libx265", "-preset"])
+                .arg(preset)
+                .args(["-crf"])
+                .arg(crf.to_string())
+                .args(["-pix_fmt", "yuv420p", "-tag:v", "hvc1"]);
+        }
+        VideoCodec::Av1 => {
+            let encoder = available_av1_encoder().unwrap_or("libsvtav1");
+            command_av1_encoder(command, encoder, crf, preset);
+        }
+    }
+}
+
+fn command_av1_encoder(command: &mut Command, encoder: &str, crf: u8, preset: &str) {
+    command.args(["-c:v", encoder]);
+    if encoder == "libsvtav1" {
+        let svt_preset = match preset {
+            "slow" => "5",
+            "veryfast" => "10",
+            _ => "7",
+        };
+        command.args(["-preset", svt_preset]);
+    } else {
+        let cpu_used = match preset {
+            "slow" => "2",
+            "veryfast" => "6",
+            _ => "4",
+        };
+        command.args(["-cpu-used", cpu_used]);
+    }
+    command
+        .args(["-crf"])
+        .arg(crf.to_string())
+        .args(["-b:v", "0", "-pix_fmt", "yuv420p"]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command_arguments(command: &Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn contains_pair(arguments: &[String], first: &str, second: &str) -> bool {
+        arguments
+            .windows(2)
+            .any(|pair| pair[0] == first && pair[1] == second)
+    }
+
+    #[test]
+    fn codec_quality_settings_use_codec_appropriate_crf_ranges() {
+        assert_eq!(quality_settings(VideoCodec::H264, 1), (24, "medium"));
+        assert_eq!(quality_settings(VideoCodec::H265, 1), (28, "medium"));
+        assert_eq!(quality_settings(VideoCodec::Av1, 1), (33, "medium"));
+    }
+
+    #[test]
+    fn h265_uses_x265_and_an_mp4_compatible_tag() {
+        let mut command = Command::new("ffmpeg");
+        command_video_codec(
+            &mut command,
+            VideoCodec::H265,
+            VideoEncoder::Cpu,
+            28,
+            "medium",
+        );
+
+        let arguments = command_arguments(&command);
+        assert!(contains_pair(&arguments, "-c:v", "libx265"));
+        assert!(contains_pair(&arguments, "-tag:v", "hvc1"));
+    }
+
+    #[test]
+    fn av1_uses_svt_av1_rate_control_options() {
+        let mut command = Command::new("ffmpeg");
+        command_av1_encoder(&mut command, "libsvtav1", 33, "medium");
+
+        let arguments = command_arguments(&command);
+        assert!(contains_pair(&arguments, "-c:v", "libsvtav1"));
+        assert!(contains_pair(&arguments, "-crf", "33"));
+        assert!(contains_pair(&arguments, "-preset", "7"));
+    }
+
+    #[test]
+    fn av1_uses_libaom_cpu_used_option_when_svt_is_unavailable() {
+        let mut command = Command::new("ffmpeg");
+        command_av1_encoder(&mut command, "libaom-av1", 33, "medium");
+
+        let arguments = command_arguments(&command);
+        assert!(contains_pair(&arguments, "-c:v", "libaom-av1"));
+        assert!(contains_pair(&arguments, "-cpu-used", "4"));
+        assert!(!arguments.iter().any(|argument| argument == "-preset"));
+    }
+
+    #[test]
+    fn non_h264_full_video_exports_are_reencoded() {
+        let mut settings = ExportSettings {
+            video: VideoInfo {
+                path: PathBuf::new(),
+                name: String::new(),
+                duration: 12.0,
+                size: 0,
+                width: 1920,
+                height: 1080,
+                frame_rate: 30.0,
+                rotation: 0.0,
+                has_audio: false,
+            },
+            output: PathBuf::new(),
+            clips: vec![Clip {
+                start: 0.0,
+                end: 12.0,
+            }],
+            speed: 1.0,
+            crf: 24,
+            preset: "medium",
+            encoder: VideoEncoder::Cpu,
+            codec: VideoCodec::H264,
+        };
+
+        assert!(should_copy_full_video(&settings));
+        settings.codec = VideoCodec::H265;
+        assert!(!should_copy_full_video(&settings));
+        settings.codec = VideoCodec::Av1;
+        assert!(!should_copy_full_video(&settings));
+    }
+}
+
 pub(crate) fn estimated_size(
     video: &VideoInfo,
     timeline_duration: f64,
     speed: f64,
     crf: u8,
+    codec: VideoCodec,
 ) -> u64 {
     let retained_fraction = (timeline_duration.max(0.0) / video.duration) / speed;
-    (video.size as f64 * retained_fraction * 2.0_f64.powf((24.0 - crf as f64) / 6.0)).max(1.0)
-        as u64
+    let codec_factor = match codec {
+        VideoCodec::H264 => 1.0,
+        VideoCodec::H265 => 0.75,
+        VideoCodec::Av1 => 0.6,
+    };
+    (video.size as f64 * retained_fraction * 2.0_f64.powf((24.0 - crf as f64) / 6.0) * codec_factor)
+        .max(1.0) as u64
 }
 
 pub(crate) fn run_export(
@@ -258,8 +452,13 @@ pub(crate) fn run_export(
         if has_audio {
             command.args(["-map", "[aout]", "-c:a", "aac", "-b:a", "160k"]);
         }
-        let encoder = select_h264_encoder(settings.encoder);
-        command_video_encoder(&mut command, encoder, settings.crf, settings.preset);
+        command_video_codec(
+            &mut command,
+            settings.codec,
+            settings.encoder,
+            settings.crf,
+            settings.preset,
+        );
     }
     command
         .args(["-movflags", "+faststart", "-progress", "pipe:1", "-nostats"])

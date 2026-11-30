@@ -22,9 +22,11 @@ pub(crate) struct VideorApp {
     pub(crate) active_clip: usize,
     pub(crate) speed: f64,
     pub(crate) quality: usize,
+    pub(crate) codec: usize,
     pub(crate) encoder: usize,
     pub(crate) encoder_status: String,
     pub(crate) available_encoders: Vec<crate::export::VideoEncoder>,
+    pub(crate) available_codecs: Vec<crate::export::VideoCodec>,
     pub(crate) current_time: f64,
     pub(crate) playing: bool,
     pub(crate) last_tick: Instant,
@@ -51,6 +53,7 @@ impl Default for VideorApp {
         let (preview_command_tx, preview_frame_rx, preview_error_rx) =
             crate::preview::create_preview_decoder();
         let available_encoders = crate::export::available_h264_encoders();
+        let available_codecs = crate::export::available_video_codecs();
         let encoder_status = if available_encoders.len() == 1 {
             "CPU H.264 encoder · no tested hardware encoder found".into()
         } else {
@@ -74,9 +77,11 @@ impl Default for VideorApp {
             active_clip: 0,
             speed: 1.0,
             quality: 1,
+            codec: 0,
             encoder: 0,
             encoder_status,
             available_encoders,
+            available_codecs,
             current_time: 0.0,
             playing: false,
             last_tick: Instant::now(),

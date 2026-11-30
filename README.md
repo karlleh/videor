@@ -1,6 +1,6 @@
 # Videor
 
-Videor is a local-first Windows desktop video editor written in Rust. It provides video preview, a draggable multi-clip timeline with split/delete/reorder controls, playback-speed adjustment, and H.264 MP4 compression.
+Videor is a local-first Windows desktop video editor written in Rust. It provides video preview, a draggable multi-clip timeline with split/delete/reorder controls, playback-speed adjustment, and H.264, H.265, or AV1 MP4 compression.
 
 ## Requirements
 
@@ -104,9 +104,10 @@ The preview displays decoded still frames (and refreshes them while playing); it
 
 Export performance
 
-- Automatic encoder selection probes for working NVIDIA NVENC, AMD AMF, and Intel QSV encoders and falls back to software H.264.
-- The compression presets use slower encoding for high quality, medium encoding for a balanced result, and very-fast encoding for a smaller file.
-- An untouched, 1× export reuses the source streams without transcoding. Clips, speed changes, and reordered timelines still use FFmpeg filtering and encoding.
+- H.264 supports automatic selection of tested NVIDIA NVENC, AMD AMF, and Intel QSV encoders, with software H.264 as a fallback.
+- H.265 uses FFmpeg's `libx265` encoder; AV1 uses `libsvtav1` or `libaom-av1` when available. Videor disables codecs that the installed FFmpeg cannot encode. H.265 and AV1 currently use software encoding.
+- The quality presets use codec-specific quality values and slower or faster encoder presets. AV1 is generally the slowest option.
+- An untouched, 1× H.264 export reuses the source streams without transcoding. Choosing H.265 or AV1, editing clips, changing speed, or reordering the timeline requires re-encoding.
 
 If NVIDIA NVENC is missing from the encoder options, verify both the FFmpeg build and driver:
 
