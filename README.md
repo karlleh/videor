@@ -100,6 +100,8 @@ The executable is created at `target\release\videor.exe`. For a portable folder,
 
 The app's top bar displays its Cargo package version and build number. The build number defaults to the current Git commit count; set `VIDEOR_BUILD_NUMBER` before building to supply a CI or release build number. Increase the package version in `Cargo.toml` when publishing a new version.
 
+The bundled Lucide SVG icons are in `assets/lucide`; their upstream licenses are included in [assets/lucide/LICENSE](assets/lucide/LICENSE).
+
 The preview displays decoded still frames (and refreshes them while playing); it does not play audio. Use **Hide preview** to pause preview-frame extraction when you do not need the screen, then select **Show preview** to resume. This can improve editor responsiveness and reduce resource contention during export, but does not directly make FFmpeg's encoding faster. Use the timeline's split, delete, and reorder controls to define the final output; export uses those timeline clips in their displayed order and applies the playback speed and CRF quality preset.
 
 Export performance

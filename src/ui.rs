@@ -7,7 +7,42 @@ use crate::state::{format_size, format_time, reorder_clip, total_duration, SPEED
 use eframe::egui;
 use egui::{Color32, RichText, Vec2};
 use std::time::{Duration, Instant};
+
+fn lucide_icon(
+    source: egui::ImageSource<'static>,
+    size: f32,
+    tint: Color32,
+) -> egui::Image<'static> {
+    egui::Image::new(source)
+        .fit_to_exact_size(Vec2::splat(size))
+        .tint(tint)
+}
+
+fn icon_label(
+    ui: &mut egui::Ui,
+    source: egui::ImageSource<'static>,
+    text: impl Into<egui::WidgetText>,
+    size: f32,
+) {
+    let tint = ui.visuals().text_color();
+    icon_label_with_tint(ui, source, text, size, tint);
+}
+
+fn icon_label_with_tint(
+    ui: &mut egui::Ui,
+    source: egui::ImageSource<'static>,
+    text: impl Into<egui::WidgetText>,
+    size: f32,
+    tint: Color32,
+) {
+    ui.horizontal(|ui| {
+        ui.add(lucide_icon(source, size, tint));
+        ui.label(text);
+    });
+}
+
 pub(crate) fn update_app(app: &mut VideorApp, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    egui_extras::install_image_loaders(ctx);
     app.update_dropped_file(ctx);
     app.update_export();
     app.update_playback();
@@ -16,17 +51,25 @@ pub(crate) fn update_app(app: &mut VideorApp, ctx: &egui::Context, _frame: &mut 
     egui::TopBottomPanel::top("topbar").show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            ui.label(
-                egui::RichText::new("◧ VIDEOR")
+            icon_label_with_tint(
+                ui,
+                egui::include_image!("../assets/lucide/video.svg"),
+                egui::RichText::new("VIDEOR")
                     .size(17.0)
                     .strong()
                     .color(egui::Color32::from_rgb(199, 243, 107)),
+                18.0,
+                egui::Color32::from_rgb(199, 243, 107),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new("🔒  Files stay on your device")
+                icon_label_with_tint(
+                    ui,
+                    egui::include_image!("../assets/lucide/lock-keyhole.svg"),
+                    egui::RichText::new("Files stay on your device")
                         .size(10.0)
                         .color(egui::Color32::from_rgb(160, 166, 160)),
+                    12.0,
+                    egui::Color32::from_rgb(160, 166, 160),
                 );
                 ui.label(
                     egui::RichText::new(format!(
@@ -64,7 +107,20 @@ pub(crate) fn update_app(app: &mut VideorApp, ctx: &egui::Context, _frame: &mut 
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("📂  Open video").clicked() {
+                if ui
+                    .add(
+                        egui::Button::image_and_text(
+                            lucide_icon(
+                                egui::include_image!("../assets/lucide/folder-open.svg"),
+                                16.0,
+                                Color32::WHITE,
+                            ),
+                            "Open video",
+                        )
+                        .image_tint_follows_text_color(true),
+                    )
+                    .clicked()
+                {
                     app.choose_video();
                 }
             });
@@ -122,7 +178,12 @@ impl VideorApp {
         ui.add_space(10.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("▤  TIMELINE").size(12.0).strong());
+                icon_label(
+                    ui,
+                    egui::include_image!("../assets/lucide/film.svg"),
+                    RichText::new("TIMELINE").size(12.0).strong(),
+                    14.0,
+                );
                 if !self.clips.is_empty() {
                     ui.label(
                         RichText::new(format!(
@@ -144,13 +205,35 @@ impl VideorApp {
                         })
                         .unwrap_or(false);
                     if ui
-                        .add_enabled(can_split, egui::Button::new("✂ Split at playhead"))
+                        .add_enabled(
+                            can_split,
+                            egui::Button::image_and_text(
+                                lucide_icon(
+                                    egui::include_image!("../assets/lucide/scissors.svg"),
+                                    14.0,
+                                    Color32::WHITE,
+                                ),
+                                "Split at playhead",
+                            )
+                            .image_tint_follows_text_color(true),
+                        )
                         .clicked()
                     {
                         self.split_selected_clip();
                     }
                     if ui
-                        .add_enabled(self.clips.len() > 1, egui::Button::new("Delete clip"))
+                        .add_enabled(
+                            self.clips.len() > 1,
+                            egui::Button::image_and_text(
+                                lucide_icon(
+                                    egui::include_image!("../assets/lucide/trash.svg"),
+                                    14.0,
+                                    Color32::WHITE,
+                                ),
+                                "Delete clip",
+                            )
+                            .image_tint_follows_text_color(true),
+                        )
                         .clicked()
                     {
                         self.delete_selected_clip();
@@ -318,11 +401,15 @@ impl VideorApp {
     pub(crate) fn show_editor(&mut self, ui: &mut egui::Ui) {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("●  PREVIEW")
+                icon_label_with_tint(
+                    ui,
+                    egui::include_image!("../assets/lucide/video.svg"),
+                    RichText::new("PREVIEW")
                         .size(10.0)
                         .strong()
                         .color(Color32::from_rgb(199, 243, 107)),
+                    13.0,
+                    Color32::from_rgb(199, 243, 107),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
@@ -375,11 +462,11 @@ impl VideorApp {
                         } else {
                             ui.centered_and_justified(|ui| {
                                 ui.vertical_centered(|ui| {
-                                    ui.label(
-                                        RichText::new("▣")
-                                            .size(29.0)
-                                            .color(Color32::from_rgb(170, 207, 97)),
-                                    );
+                                    ui.add(lucide_icon(
+                                        egui::include_image!("../assets/lucide/film.svg"),
+                                        32.0,
+                                        Color32::from_rgb(170, 207, 97),
+                                    ));
                                     ui.add_space(8.0);
                                     ui.label(
                                         RichText::new(if self.video.is_some() {
@@ -450,12 +537,15 @@ impl VideorApp {
                     resize_rect.center().y,
                     egui::Stroke::new(1.0_f32, Color32::from_gray(58)),
                 );
-                ui.painter().text(
-                    resize_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "⋮",
-                    egui::FontId::proportional(10.0),
-                    Color32::from_gray(170),
+                let grip_rect =
+                    egui::Rect::from_center_size(resize_rect.center(), Vec2::splat(12.0));
+                ui.put(
+                    grip_rect,
+                    lucide_icon(
+                        egui::include_image!("../assets/lucide/grip-vertical.svg"),
+                        12.0,
+                        Color32::from_gray(170),
+                    ),
                 );
             } else {
                 ui.label(
@@ -466,11 +556,21 @@ impl VideorApp {
             }
             ui.horizontal(|ui| {
                 if ui
-                    .button(if self.playing {
-                        "⏸  Pause"
-                    } else {
-                        "▶  Play"
-                    })
+                    .add(
+                        egui::Button::image_and_text(
+                            lucide_icon(
+                                if self.playing {
+                                    egui::include_image!("../assets/lucide/pause.svg")
+                                } else {
+                                    egui::include_image!("../assets/lucide/play.svg")
+                                },
+                                14.0,
+                                Color32::WHITE,
+                            ),
+                            if self.playing { "Pause" } else { "Play" },
+                        )
+                        .image_tint_follows_text_color(true),
+                    )
                     .clicked()
                 {
                     if !self.playing {
@@ -505,7 +605,12 @@ impl VideorApp {
                     )
                 ));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(format!("◉  {}×", self.speed));
+                    icon_label(
+                        ui,
+                        egui::include_image!("../assets/lucide/gauge.svg"),
+                        format!("{}×", self.speed),
+                        14.0,
+                    );
                 });
             });
         });
@@ -515,7 +620,12 @@ impl VideorApp {
         ui.add_space(10.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("◴  Playback speed").size(12.0).strong());
+                icon_label(
+                    ui,
+                    egui::include_image!("../assets/lucide/gauge.svg"),
+                    RichText::new("Playback speed").size(12.0).strong(),
+                    14.0,
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         RichText::new("Adjust clip pace")
@@ -561,7 +671,12 @@ impl VideorApp {
     pub(crate) fn show_export(&mut self, ui: &mut egui::Ui) {
         let selected_codec = CODECS[self.codec].2;
         egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new("✦  Export settings").size(14.0).strong());
+            icon_label(
+                ui,
+                egui::include_image!("../assets/lucide/sparkles.svg"),
+                RichText::new("Export settings").size(14.0).strong(),
+                16.0,
+            );
             ui.label(
                 RichText::new("Fine-tune your final video")
                     .size(10.0)
@@ -680,11 +795,15 @@ impl VideorApp {
 
             ui.add_space(12.0);
             egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label(
-                    RichText::new("▤  ESTIMATED OUTPUT")
+                icon_label_with_tint(
+                    ui,
+                    egui::include_image!("../assets/lucide/film.svg"),
+                    RichText::new("ESTIMATED OUTPUT")
                         .size(9.0)
                         .strong()
                         .color(Color32::GRAY),
+                    12.0,
+                    Color32::GRAY,
                 );
                 ui.add_space(7.0);
                 if let Some(video) = &self.video {
@@ -702,7 +821,11 @@ impl VideorApp {
                             ui.label(format_size(video.size));
                         });
                         ui.add_space(12.0);
-                        ui.label("→");
+                        ui.add(lucide_icon(
+                            egui::include_image!("../assets/lucide/arrow-right.svg"),
+                            14.0,
+                            Color32::WHITE,
+                        ));
                         ui.add_space(12.0);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("New file").size(9.0).color(Color32::GRAY));
@@ -749,7 +872,15 @@ impl VideorApp {
             } else if ui
                 .add_enabled(
                     self.video.is_some() && !self.clips.is_empty(),
-                    egui::Button::new("↓  Export video · MP4"),
+                    egui::Button::image_and_text(
+                        lucide_icon(
+                            egui::include_image!("../assets/lucide/download.svg"),
+                            16.0,
+                            Color32::WHITE,
+                        ),
+                        "Export video · MP4",
+                    )
+                    .image_tint_follows_text_color(true),
                 )
                 .clicked()
             {
@@ -763,10 +894,14 @@ impl VideorApp {
                 ui.label(format!("Elapsed: {}", format_time(elapsed.as_secs_f64())));
             }
             ui.add_space(6.0);
-            ui.label(
-                RichText::new("🔒  Everything is processed locally.")
+            icon_label_with_tint(
+                ui,
+                egui::include_image!("../assets/lucide/lock-keyhole.svg"),
+                RichText::new("Everything is processed locally.")
                     .size(9.0)
                     .color(Color32::GRAY),
+                12.0,
+                Color32::GRAY,
             );
         });
     }
