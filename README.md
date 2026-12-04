@@ -107,14 +107,14 @@ The preview displays decoded still frames (and refreshes them while playing); it
 Export performance
 
 - H.264 supports automatic selection of tested NVIDIA NVENC, AMD AMF, and Intel QSV encoders, with software H.264 as a fallback.
-- H.265 uses FFmpeg's `libx265` encoder; AV1 uses `libsvtav1` or `libaom-av1` when available. Videor disables codecs that the installed FFmpeg cannot encode. H.265 and AV1 currently use software encoding.
-- The quality presets use codec-specific quality values and slower or faster encoder presets. AV1 is generally the slowest option.
+- H.265 and AV1 use NVIDIA NVENC when the installed FFmpeg and GPU can encode that codec; otherwise they use `libx265`, `libsvtav1`, or `libaom-av1` when available. Videor probes each codec/encoder combination and disables unavailable options. Automatic selects a tested hardware encoder when available.
+- The quality presets use codec-specific quality values and encoder presets. AV1 software encoding is generally the slowest option.
 - An untouched, 1× H.264 export reuses the source streams without transcoding. Choosing H.265 or AV1, editing clips, changing speed, or reordering the timeline requires re-encoding.
 
 If NVIDIA NVENC is missing from the encoder options, verify both the FFmpeg build and driver:
 
 ```powershell
-ffmpeg -hide_banner -encoders | findstr /i "h264_nvenc"
+ffmpeg -hide_banner -encoders | findstr /i "nvenc"
 ffmpeg -hide_banner -f lavfi -i "color=c=black:size=256x256:duration=0.1:rate=1" -frames:v 1 -c:v h264_nvenc -f null -
 ```
 

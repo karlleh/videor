@@ -2,13 +2,11 @@ use eframe::egui;
 use std::{path::PathBuf, sync::mpsc, thread, time::Instant};
 
 use crate::export::{
-    build_export_filter_graph, quality_settings, should_copy_full_video_range, ExportEvent,
-    ExportSettings as ModuleExportSettings, CODECS, ENCODERS, QUALITY,
+    quality_settings, ExportEvent, ExportSettings as ModuleExportSettings, CODECS, ENCODERS,
 };
-use crate::media::{parse_frame_rate, VideoInfo};
-use crate::preview::{preview_dimensions, PreviewCommand};
+use crate::preview::PreviewCommand;
 pub(crate) use crate::state::VideorApp;
-use crate::state::{format_size, reorder_clip, total_duration, Clip};
+use crate::state::{format_size, total_duration, Clip};
 
 impl VideorApp {
     pub(crate) fn start_preview_decoder(&mut self) {

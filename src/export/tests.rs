@@ -37,6 +37,19 @@ fn h265_uses_x265_and_an_mp4_compatible_tag() {
 }
 
 #[test]
+fn h265_nvenc_uses_quality_rate_control_and_mp4_compatible_tag() {
+    let mut command = Command::new("ffmpeg");
+    command_h265_encoder(&mut command, "hevc_nvenc", 28, "medium");
+
+    let arguments = command_arguments(&command);
+    assert!(contains_pair(&arguments, "-c:v", "hevc_nvenc"));
+    assert!(contains_pair(&arguments, "-preset", "p4"));
+    assert!(contains_pair(&arguments, "-rc", "vbr"));
+    assert!(contains_pair(&arguments, "-cq", "28"));
+    assert!(contains_pair(&arguments, "-tag:v", "hvc1"));
+}
+
+#[test]
 fn av1_uses_svt_av1_rate_control_options() {
     let mut command = Command::new("ffmpeg");
     command_av1_encoder(&mut command, "libsvtav1", 33, "medium");
@@ -45,6 +58,19 @@ fn av1_uses_svt_av1_rate_control_options() {
     assert!(contains_pair(&arguments, "-c:v", "libsvtav1"));
     assert!(contains_pair(&arguments, "-crf", "33"));
     assert!(contains_pair(&arguments, "-preset", "7"));
+}
+
+#[test]
+fn av1_nvenc_uses_quality_rate_control() {
+    let mut command = Command::new("ffmpeg");
+    command_av1_encoder(&mut command, "av1_nvenc", 33, "medium");
+
+    let arguments = command_arguments(&command);
+    assert!(contains_pair(&arguments, "-c:v", "av1_nvenc"));
+    assert!(contains_pair(&arguments, "-preset", "p4"));
+    assert!(contains_pair(&arguments, "-rc", "vbr"));
+    assert!(contains_pair(&arguments, "-cq", "33"));
+    assert!(contains_pair(&arguments, "-pix_fmt", "yuv420p"));
 }
 
 #[test]

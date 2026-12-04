@@ -24,8 +24,8 @@ pub(crate) struct VideorApp {
     pub(crate) quality: usize,
     pub(crate) codec: usize,
     pub(crate) encoder: usize,
-    pub(crate) encoder_status: String,
-    pub(crate) available_encoders: Vec<crate::export::VideoEncoder>,
+    pub(crate) encoder_status: [String; 3],
+    pub(crate) available_encoders: [Vec<crate::export::VideoEncoder>; 3],
     pub(crate) available_codecs: Vec<crate::export::VideoCodec>,
     pub(crate) current_time: f64,
     pub(crate) playing: bool,
@@ -52,24 +52,37 @@ impl Default for VideorApp {
     fn default() -> Self {
         let (preview_command_tx, preview_frame_rx, preview_error_rx) =
             crate::preview::create_preview_decoder();
-        let available_encoders = crate::export::available_h264_encoders();
-        let available_codecs = crate::export::available_video_codecs();
-        let encoder_status = if available_encoders.len() == 1 {
-            "CPU H.264 encoder · no tested hardware encoder found".into()
-        } else {
-            let names = available_encoders
+        let available_encoders: [Vec<crate::export::VideoEncoder>; 3] =
+            std::array::from_fn(|index| {
+                crate::export::available_video_encoders(crate::export::CODECS[index].2)
+            });
+        let available_codecs = crate::export::CODECS
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !available_encoders[*index].is_empty())
+            .map(|(_, (_, _, codec))| *codec)
+            .collect();
+        let encoder_status = std::array::from_fn(|index| {
+            let names = available_encoders[index]
                 .iter()
-                .filter(|encoder| !matches!(encoder, crate::export::VideoEncoder::Cpu))
                 .filter_map(|encoder| match encoder {
-                    crate::export::VideoEncoder::Nvidia => Some("NVIDIA"),
-                    crate::export::VideoEncoder::Amd => Some("AMD"),
-                    crate::export::VideoEncoder::Intel => Some("Intel"),
+                    crate::export::VideoEncoder::Nvidia => Some("NVIDIA NVENC"),
+                    crate::export::VideoEncoder::Amd => Some("AMD AMF"),
+                    crate::export::VideoEncoder::Intel => Some("Intel QSV"),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("Available: {names}")
-        };
+            if names.is_empty() {
+                if available_encoders[index].contains(&crate::export::VideoEncoder::Cpu) {
+                    "Software encoding only · no tested hardware encoder found".into()
+                } else {
+                    "No tested encoder available".into()
+                }
+            } else {
+                format!("Available: {names}")
+            }
+        });
         Self {
             video: None,
             clips: Vec::new(),

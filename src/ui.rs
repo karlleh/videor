@@ -1,6 +1,4 @@
-use crate::export::{
-    estimated_size, quality_settings, VideoCodec, VideoEncoder, CODECS, ENCODERS, QUALITY,
-};
+use crate::export::{estimated_size, quality_settings, VideoEncoder, CODECS, ENCODERS, QUALITY};
 use crate::preview::PreviewCommand;
 use crate::state::VideorApp;
 use crate::state::{format_size, format_time, reorder_clip, total_duration, SPEEDS};
@@ -733,6 +731,10 @@ impl VideorApp {
                         .clicked()
                     {
                         self.codec = index;
+                        if !self.available_encoders[self.codec].contains(&ENCODERS[self.encoder].2)
+                        {
+                            self.encoder = 0;
+                        }
                     }
                     if index < CODECS.len() - 1 {
                         ui.add_space(6.0);
@@ -745,53 +747,47 @@ impl VideorApp {
                     .color(Color32::GRAY),
             );
             ui.label(
-                RichText::new("H.265 needs libx265; AV1 needs libsvtav1 or libaom-av1 in FFmpeg.")
+                RichText::new(
+                    "H.265 and AV1 need a matching FFmpeg software encoder or supported NVENC hardware.",
+                )
                     .size(9.0)
                     .color(Color32::GRAY),
             );
 
             ui.add_space(10.0);
-            if selected_codec == VideoCodec::H264 {
-                ui.label(
-                    RichText::new("H.264 ENCODER")
-                        .size(9.0)
-                        .strong()
-                        .color(Color32::GRAY),
-                );
-                ui.add_space(5.0);
-                ui.horizontal_wrapped(|ui| {
-                    for (index, (title, _subtitle, encoder)) in ENCODERS.iter().enumerate() {
-                        let available = matches!(encoder, VideoEncoder::Auto | VideoEncoder::Cpu)
-                            || self.available_encoders.contains(encoder);
-                        if ui
-                            .add_enabled(
-                                available,
-                                egui::RadioButton::new(
-                                    self.encoder == index,
-                                    RichText::new(*title).size(10.0),
-                                ),
-                            )
-                            .clicked()
-                        {
-                            self.encoder = index;
-                        }
-                        if index < ENCODERS.len() - 1 {
-                            ui.add_space(6.0);
-                        }
+            ui.label(
+                RichText::new(format!("{} ENCODER", CODECS[self.codec].0.to_uppercase()))
+                    .size(9.0)
+                    .strong()
+                    .color(Color32::GRAY),
+            );
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui| {
+                for (index, (title, _subtitle, encoder)) in ENCODERS.iter().enumerate() {
+                    let available = matches!(encoder, VideoEncoder::Auto)
+                        || self.available_encoders[self.codec].contains(encoder);
+                    if ui
+                        .add_enabled(
+                            available,
+                            egui::RadioButton::new(
+                                self.encoder == index,
+                                RichText::new(*title).size(10.0),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.encoder = index;
                     }
-                });
-                ui.label(
-                    RichText::new(&self.encoder_status)
-                        .size(9.0)
-                        .color(Color32::GRAY),
-                );
-            } else {
-                ui.label(
-                    RichText::new("H.265 and AV1 use CPU encoding.")
-                        .size(9.0)
-                        .color(Color32::GRAY),
-                );
-            }
+                    if index < ENCODERS.len() - 1 {
+                        ui.add_space(6.0);
+                    }
+                }
+            });
+            ui.label(
+                RichText::new(&self.encoder_status[self.codec])
+                    .size(9.0)
+                    .color(Color32::GRAY),
+            );
 
             ui.add_space(12.0);
             egui::Frame::group(ui.style()).show(ui, |ui| {

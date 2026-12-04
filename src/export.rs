@@ -44,8 +44,12 @@ pub(crate) const CODECS: [(&str, &str, VideoCodec); 3] = [
 ];
 
 pub(crate) const ENCODERS: [(&str, &str, VideoEncoder); 5] = [
-    ("Automatic", "Best available hardware", VideoEncoder::Auto),
-    ("CPU (H.264)", "Most compatible", VideoEncoder::Cpu),
+    (
+        "Automatic",
+        "Hardware when available, otherwise CPU",
+        VideoEncoder::Auto,
+    ),
+    ("CPU", "Software encoding", VideoEncoder::Cpu),
     ("NVIDIA NVENC", "GPU accelerated", VideoEncoder::Nvidia),
     ("AMD AMF", "GPU accelerated", VideoEncoder::Amd),
     ("Intel QSV", "GPU accelerated", VideoEncoder::Intel),
@@ -78,32 +82,39 @@ pub(crate) fn quality_settings(codec: VideoCodec, quality: usize) -> (u8, &'stat
     (crf, preset)
 }
 
-pub(crate) fn available_video_codecs() -> Vec<VideoCodec> {
-    let mut available = vec![VideoCodec::H264];
-    if probe_encoder("libx265") {
-        available.push(VideoCodec::H265);
-    }
-    if available_av1_encoder().is_some() {
-        available.push(VideoCodec::Av1);
-    }
-    available
-}
-
 fn available_av1_encoder() -> Option<&'static str> {
     ["libsvtav1", "libaom-av1"]
         .into_iter()
         .find(|name| probe_encoder(name))
 }
 
-pub(crate) fn available_h264_encoders() -> Vec<VideoEncoder> {
-    let mut available = vec![VideoEncoder::Cpu];
-    for (name, encoder) in [
-        ("h264_nvenc", VideoEncoder::Nvidia),
-        ("h264_amf", VideoEncoder::Amd),
-        ("h264_qsv", VideoEncoder::Intel),
-    ] {
-        if probe_encoder(name) {
-            available.push(encoder);
+pub(crate) fn available_video_encoders(codec: VideoCodec) -> Vec<VideoEncoder> {
+    let mut available = Vec::new();
+    let encoders = match codec {
+        VideoCodec::H264 => &[
+            ("libx264", VideoEncoder::Cpu),
+            ("h264_nvenc", VideoEncoder::Nvidia),
+            ("h264_amf", VideoEncoder::Amd),
+            ("h264_qsv", VideoEncoder::Intel),
+        ][..],
+        VideoCodec::H265 => &[
+            ("libx265", VideoEncoder::Cpu),
+            ("hevc_nvenc", VideoEncoder::Nvidia),
+        ][..],
+        VideoCodec::Av1 => &[
+            ("libsvtav1", VideoEncoder::Cpu),
+            ("av1_nvenc", VideoEncoder::Nvidia),
+        ][..],
+    };
+    for (name, encoder) in encoders {
+        let is_av1_cpu = codec == VideoCodec::Av1 && *encoder == VideoEncoder::Cpu;
+        let is_available = if is_av1_cpu {
+            available_av1_encoder().is_some()
+        } else {
+            probe_encoder(name)
+        };
+        if is_available {
+            available.push(*encoder);
         }
     }
     available
@@ -261,21 +272,47 @@ fn command_video_codec(
             command_h264_encoder(command, encoder, crf, preset);
         }
         VideoCodec::H265 => {
-            command
-                .args(["-c:v", "libx265", "-preset"])
-                .arg(preset)
-                .args(["-crf"])
-                .arg(crf.to_string())
-                .args(["-pix_fmt", "yuv420p", "-tag:v", "hvc1"]);
+            let encoder = if matches!(encoder, VideoEncoder::Auto | VideoEncoder::Nvidia)
+                && probe_encoder("hevc_nvenc")
+            {
+                "hevc_nvenc"
+            } else {
+                "libx265"
+            };
+            command_h265_encoder(command, encoder, crf, preset);
         }
         VideoCodec::Av1 => {
-            let encoder = available_av1_encoder().unwrap_or("libsvtav1");
+            let encoder = if matches!(encoder, VideoEncoder::Auto | VideoEncoder::Nvidia)
+                && probe_encoder("av1_nvenc")
+            {
+                "av1_nvenc"
+            } else {
+                available_av1_encoder().unwrap_or("libsvtav1")
+            };
             command_av1_encoder(command, encoder, crf, preset);
         }
     }
 }
 
+fn command_h265_encoder(command: &mut Command, encoder: &str, crf: u8, preset: &str) {
+    if encoder == "hevc_nvenc" {
+        command_nvenc_encoder(command, encoder, crf, preset);
+    } else {
+        command
+            .args(["-c:v", "libx265", "-preset"])
+            .arg(preset)
+            .args(["-crf"])
+            .arg(crf.to_string())
+            .args(["-pix_fmt", "yuv420p"]);
+    }
+    command.args(["-tag:v", "hvc1"]);
+}
+
 fn command_av1_encoder(command: &mut Command, encoder: &str, crf: u8, preset: &str) {
+    if encoder == "av1_nvenc" {
+        command_nvenc_encoder(command, encoder, crf, preset);
+        return;
+    }
     command.args(["-c:v", encoder]);
     if encoder == "libsvtav1" {
         let svt_preset = match preset {
@@ -294,6 +331,19 @@ fn command_av1_encoder(command: &mut Command, encoder: &str, crf: u8, preset: &s
     }
     command
         .args(["-crf"])
+        .arg(crf.to_string())
+        .args(["-b:v", "0", "-pix_fmt", "yuv420p"]);
+}
+
+fn command_nvenc_encoder(command: &mut Command, encoder: &str, crf: u8, preset: &str) {
+    let nvenc_preset = match preset {
+        "slow" => "p7",
+        "veryfast" => "p1",
+        _ => "p4",
+    };
+    command
+        .args(["-c:v", encoder, "-preset", nvenc_preset])
+        .args(["-tune", "hq", "-rc", "vbr", "-cq"])
         .arg(crf.to_string())
         .args(["-b:v", "0", "-pix_fmt", "yuv420p"]);
 }
