@@ -41,6 +41,9 @@ fn icon_label_with_tint(
 
 pub(crate) fn update_app(app: &mut VideorApp, ctx: &egui::Context, _frame: &mut eframe::Frame) {
     egui_extras::install_image_loaders(ctx);
+    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
+        app.undo_timeline_edit();
+    }
     app.update_dropped_file(ctx);
     app.update_export();
     app.update_playback();
@@ -199,6 +202,15 @@ impl VideorApp {
                         .size(9.0)
                         .color(Color32::GRAY),
                     );
+                }
+                if ui
+                    .add_enabled(
+                        !self.undo_stack.is_empty(),
+                        egui::Button::new("Undo (Ctrl+Z)"),
+                    )
+                    .clicked()
+                {
+                    self.undo_timeline_edit();
                 }
                 if ui.button("Add audio").clicked() {
                     self.choose_audio();

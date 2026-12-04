@@ -7,7 +7,9 @@ use crate::export::{
 };
 use crate::preview::PreviewCommand;
 pub(crate) use crate::state::VideorApp;
-use crate::state::{format_size, timeline_duration, AudioClip, Clip};
+use crate::state::{
+    format_size, timeline_duration, AudioClip, Clip, TimelineEditSnapshot, MAX_UNDO_STEPS,
+};
 
 impl VideorApp {
     pub(crate) fn start_preview_decoder(&mut self) {
@@ -109,6 +111,7 @@ impl VideorApp {
                     end: video.duration,
                     position: 0.0,
                 }];
+                self.undo_stack.clear();
                 self.selected_clip = Some(0);
                 self.selected_audio_clip = None;
                 self.active_clip = 0;
@@ -348,6 +351,7 @@ impl VideorApp {
         {
             return;
         }
+        self.record_timeline_edit();
         let split_source_time = clip.start + (self.current_time - clip.position) * self.speed;
         self.clips[index].end = split_source_time;
         self.clips.insert(
@@ -374,6 +378,7 @@ impl VideorApp {
         if self.current_time <= clip.position + 0.1 || self.current_time >= timeline_end - 0.1 {
             return;
         }
+        self.record_timeline_edit();
         let split_source_time = clip.start + (self.current_time - clip.position) * self.speed;
         self.audio_clips[index].end = split_source_time;
         self.audio_clips.insert(
@@ -391,6 +396,7 @@ impl VideorApp {
     pub(crate) fn delete_selected_clip(&mut self) {
         if let Some(index) = self.selected_audio_clip {
             if index < self.audio_clips.len() {
+                self.record_timeline_edit();
                 self.audio_clips.remove(index);
                 self.selected_audio_clip = if self.audio_clips.is_empty() {
                     None
@@ -409,6 +415,7 @@ impl VideorApp {
         if index >= self.clips.len() {
             return;
         }
+        self.record_timeline_edit();
         self.clips.remove(index);
         let next = index.min(self.clips.len().saturating_sub(1));
         self.selected_clip = self.clips.get(next).map(|_| next);
@@ -416,6 +423,36 @@ impl VideorApp {
         if let Some(clip) = self.clips.get(next) {
             self.current_time = clip.position;
         }
+        self.playing = false;
+        self.stop_preview_decoder();
+        self.stop_audio_preview();
+        self.last_preview_time = None;
+    }
+
+    fn record_timeline_edit(&mut self) {
+        self.undo_stack.push(TimelineEditSnapshot {
+            clips: self.clips.clone(),
+            audio_clips: self.audio_clips.clone(),
+            selected_clip: self.selected_clip,
+            selected_audio_clip: self.selected_audio_clip,
+            active_clip: self.active_clip,
+            current_time: self.current_time,
+        });
+        if self.undo_stack.len() > MAX_UNDO_STEPS {
+            self.undo_stack.remove(0);
+        }
+    }
+
+    pub(crate) fn undo_timeline_edit(&mut self) {
+        let Some(snapshot) = self.undo_stack.pop() else {
+            return;
+        };
+        self.clips = snapshot.clips;
+        self.audio_clips = snapshot.audio_clips;
+        self.selected_clip = snapshot.selected_clip;
+        self.selected_audio_clip = snapshot.selected_audio_clip;
+        self.active_clip = snapshot.active_clip;
+        self.current_time = snapshot.current_time;
         self.playing = false;
         self.stop_preview_decoder();
         self.stop_audio_preview();

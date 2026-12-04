@@ -40,6 +40,28 @@ fn splitting_video_preserves_timeline_position_and_selects_second_part() {
 }
 
 #[test]
+fn undo_restores_video_clip_after_split() {
+    let mut app = VideorApp::default();
+    app.clips = vec![Clip {
+        start: 1.0,
+        end: 9.0,
+        position: 3.0,
+    }];
+    app.selected_clip = Some(0);
+    app.current_time = 7.0;
+
+    app.split_selected_clip();
+    app.undo_timeline_edit();
+
+    assert_eq!(app.clips.len(), 1);
+    assert_eq!(app.clips[0].start, 1.0);
+    assert_eq!(app.clips[0].end, 9.0);
+    assert_eq!(app.clips[0].position, 3.0);
+    assert_eq!(app.selected_clip, Some(0));
+    assert_eq!(app.current_time, 7.0);
+}
+
+#[test]
 fn timeline_duration_accounts_for_absolute_clip_positions_and_speed() {
     let clips = vec![
         Clip {
@@ -246,6 +268,42 @@ fn splitting_audio_trims_source_and_places_second_part_at_playhead() {
     assert_eq!(app.audio_clips[1].start, 4.0);
     assert_eq!(app.audio_clips[1].end, 9.0);
     assert_eq!(app.audio_clips[1].position, 5.0);
+}
+
+#[test]
+fn undo_restores_audio_clip_after_split() {
+    let mut app = VideorApp::default();
+    app.audio_clips = vec![audio_clip(2.0, 1.0, 9.0)];
+    app.selected_audio_clip = Some(0);
+    app.current_time = 5.0;
+
+    app.split_selected_audio_clip();
+    app.undo_timeline_edit();
+
+    assert_eq!(app.audio_clips.len(), 1);
+    assert_eq!(app.audio_clips[0].start, 1.0);
+    assert_eq!(app.audio_clips[0].end, 9.0);
+    assert_eq!(app.audio_clips[0].position, 2.0);
+    assert_eq!(app.selected_audio_clip, Some(0));
+    assert_eq!(app.current_time, 5.0);
+}
+
+#[test]
+fn undo_restores_deleted_audio_clip() {
+    let mut app = VideorApp::default();
+    app.audio_clips = vec![audio_clip(2.0, 1.0, 9.0)];
+    app.selected_audio_clip = Some(0);
+
+    app.delete_selected_clip();
+    assert!(app.audio_clips.is_empty());
+
+    app.undo_timeline_edit();
+
+    assert_eq!(app.audio_clips.len(), 1);
+    assert_eq!(app.audio_clips[0].start, 1.0);
+    assert_eq!(app.audio_clips[0].end, 9.0);
+    assert_eq!(app.audio_clips[0].position, 2.0);
+    assert_eq!(app.selected_audio_clip, Some(0));
 }
 
 #[test]

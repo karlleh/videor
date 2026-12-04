@@ -23,7 +23,17 @@ pub(crate) struct AudioClip {
     pub(crate) position: f64,
 }
 
+pub(crate) struct TimelineEditSnapshot {
+    pub(crate) clips: Vec<Clip>,
+    pub(crate) audio_clips: Vec<AudioClip>,
+    pub(crate) selected_clip: Option<usize>,
+    pub(crate) selected_audio_clip: Option<usize>,
+    pub(crate) active_clip: usize,
+    pub(crate) current_time: f64,
+}
+
 pub(crate) const SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+pub(crate) const MAX_UNDO_STEPS: usize = 100;
 
 pub(crate) struct VideorApp {
     pub(crate) video: Option<VideoInfo>,
@@ -31,6 +41,7 @@ pub(crate) struct VideorApp {
     pub(crate) selected_clip: Option<usize>,
     pub(crate) audio_clips: Vec<AudioClip>,
     pub(crate) selected_audio_clip: Option<usize>,
+    pub(crate) undo_stack: Vec<TimelineEditSnapshot>,
     pub(crate) mute_video_audio: bool,
     pub(crate) mute_added_audio: bool,
     pub(crate) active_clip: usize,
@@ -106,6 +117,7 @@ impl Default for VideorApp {
             selected_clip: None,
             audio_clips: Vec::new(),
             selected_audio_clip: None,
+            undo_stack: Vec::new(),
             mute_video_audio: false,
             mute_added_audio: false,
             active_clip: 0,
