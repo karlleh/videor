@@ -5,7 +5,9 @@
 			"label": "Run Videor",
 			"type": "shell",
 			"command": "${env:USERPROFILE}\\.cargo\\bin\\cargo.exe",
-			"args": ["run"],
+			"args": [
+				"run"
+			],
 			"isBackground": false,
 			"problemMatcher": []
 		},
@@ -13,7 +15,10 @@
 			"label": "Build Videor Windows executable",
 			"type": "shell",
 			"command": "${env:USERPROFILE}\\.cargo\\bin\\cargo.exe",
-			"args": ["build", "--release"],
+			"args": [
+				"build",
+				"--release"
+			],
 			"isBackground": false,
 			"problemMatcher": []
 		},
@@ -21,7 +26,9 @@
 			"label": "Format Videor Rust source",
 			"type": "shell",
 			"command": "${env:USERPROFILE}\\.cargo\\bin\\cargo.exe",
-			"args": ["fmt"],
+			"args": [
+				"fmt"
+			],
 			"isBackground": false,
 			"problemMatcher": []
 		},
@@ -29,7 +36,11 @@
 			"label": "Check Videor Rust formatting",
 			"type": "shell",
 			"command": "${env:USERPROFILE}\\.cargo\\bin\\cargo.exe",
-			"args": ["fmt", "--", "--check"],
+			"args": [
+				"fmt",
+				"--",
+				"--check"
+			],
 			"isBackground": false,
 			"problemMatcher": []
 		},
@@ -37,10 +48,56 @@
 			"label": "Test Videor",
 			"type": "shell",
 			"command": "${env:USERPROFILE}\\.cargo\\bin\\cargo.exe",
-			"args": ["test"],
+			"args": [
+				"test"
+			],
 			"isBackground": false,
 			"problemMatcher": [],
 			"group": "test"
+		},
+		{
+			"label": "Check Videor",
+			"type": "shell",
+			"command": "cargo",
+			"args": [
+				"check"
+			],
+			"isBackground": false,
+			"problemMatcher": [
+				"$rustc"
+			]
+		},
+		{
+			"label": "Check Rust Formatting",
+			"type": "shell",
+			"command": "cargo",
+			"args": [
+				"fmt",
+				"--check"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		},
+		{
+			"label": "Format Videor",
+			"type": "shell",
+			"command": "cargo",
+			"args": [
+				"fmt"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		},
+		{
+			"label": "Verify Videor",
+			"type": "shell",
+			"command": "cargo",
+			"args": [
+				"fmt",
+				"--check"
+			],
+			"isBackground": false,
+			"problemMatcher": []
 		}
 	]
 }

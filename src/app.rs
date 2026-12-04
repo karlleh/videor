@@ -9,18 +9,116 @@ use crate::export::{
 use crate::preview::PreviewCommand;
 pub(crate) use crate::state::VideorApp;
 use crate::state::{
-    format_size, timeline_duration, AudioClip, Clip, TimelineEditSnapshot, MAX_UNDO_STEPS,
+    format_size, timeline_duration, AudioClip, Clip, TimelineEditSnapshot, TimelineTrimEdge,
+    MAX_UNDO_STEPS,
 };
 
 impl VideorApp {
+    pub(crate) fn toggle_playback(&mut self) {
+        if !self.playing {
+            let timeline_end = timeline_duration(&self.clips, &self.audio_clips, self.speed);
+            if self.current_time >= timeline_end {
+                self.current_time = 0.0;
+            }
+            if let Some(index) = self.selected_clip.filter(|index| *index < self.clips.len()) {
+                self.active_clip = index;
+                let clip = self.clips[index];
+                let clip_end = clip.position + (clip.end - clip.start) / self.speed;
+                if self.current_time < clip.position || self.current_time >= clip_end {
+                    self.current_time = clip.position;
+                    self.last_preview_time = None;
+                }
+            }
+        }
+        self.playing = !self.playing && (!self.clips.is_empty() || !self.audio_clips.is_empty());
+        self.last_tick = Instant::now();
+        self.last_preview_time = None;
+        if self.playing {
+            self.start_preview_decoder();
+            self.start_audio_preview();
+        } else {
+            self.stop_preview_decoder();
+            self.stop_audio_preview();
+        }
+    }
+
+    pub(crate) fn trim_video_clip(
+        &mut self,
+        index: usize,
+        edge: TimelineTrimEdge,
+        source_delta: f64,
+    ) {
+        let Some(video_duration) = self
+            .clips
+            .get(index)
+            .and_then(|clip| self.video_source(clip.source))
+            .map(|video| video.duration)
+        else {
+            return;
+        };
+        let Some(clip) = self.clips.get_mut(index) else {
+            return;
+        };
+        const MIN_CLIP_DURATION: f64 = 0.1;
+        match edge {
+            TimelineTrimEdge::Start => {
+                let min_start = (clip.start - clip.position * self.speed).max(0.0);
+                let max_start = clip.end - MIN_CLIP_DURATION;
+                if max_start < min_start {
+                    return;
+                }
+                let start = (clip.start + source_delta).clamp(min_start, max_start);
+                clip.position = (clip.position + (start - clip.start) / self.speed).max(0.0);
+                clip.start = start;
+            }
+            TimelineTrimEdge::End => {
+                let min_end = clip.start + MIN_CLIP_DURATION;
+                if video_duration < min_end {
+                    return;
+                }
+                clip.end = (clip.end + source_delta).clamp(min_end, video_duration);
+            }
+        }
+        self.last_preview_time = None;
+    }
+
+    pub(crate) fn trim_audio_clip(
+        &mut self,
+        index: usize,
+        edge: TimelineTrimEdge,
+        source_delta: f64,
+    ) {
+        let Some(clip) = self.audio_clips.get_mut(index) else {
+            return;
+        };
+        const MIN_CLIP_DURATION: f64 = 0.1;
+        match edge {
+            TimelineTrimEdge::Start => {
+                let min_start = (clip.start - clip.position * self.speed).max(0.0);
+                let max_start = clip.end - MIN_CLIP_DURATION;
+                if max_start < min_start {
+                    return;
+                }
+                let start = (clip.start + source_delta).clamp(min_start, max_start);
+                clip.position = (clip.position + (start - clip.start) / self.speed).max(0.0);
+                clip.start = start;
+            }
+            TimelineTrimEdge::End => {
+                let min_end = clip.start + MIN_CLIP_DURATION;
+                if clip.media.duration < min_end {
+                    return;
+                }
+                clip.end = (clip.end + source_delta).clamp(min_end, clip.media.duration);
+            }
+        }
+        self.last_preview_time = None;
+    }
+
     pub(crate) fn start_preview_decoder(&mut self) {
         if !self.playing || !self.preview_visible {
             return;
         }
-        let Some(video) = self.video.as_ref() else {
-            return;
-        };
-        let Some(clip) = self.clips.iter().rev().find(|clip| {
+        let Some(clip) = self.clips.iter().rev().copied().find(|clip| {
             let end = clip.position + (clip.end - clip.start) / self.speed;
             self.current_time >= clip.position && self.current_time < end
         }) else {
@@ -28,7 +126,12 @@ impl VideorApp {
             self.stop_preview_decoder();
             return;
         };
-        let (width, height) = crate::preview::preview_dimensions(video);
+        let Some(video) = self.video_source(clip.source).cloned() else {
+            self.preview = None;
+            self.stop_preview_decoder();
+            return;
+        };
+        let (width, height) = crate::preview::preview_dimensions(&video);
         self.preview_generation = self.preview_generation.wrapping_add(1);
         self.preview_error = None;
         if self
@@ -64,6 +167,7 @@ impl VideorApp {
 
         let segments = preview_audio_segments(
             self.video.as_ref(),
+            &self.additional_videos,
             &self.clips,
             &self.audio_clips,
             self.mute_video_audio,
@@ -107,23 +211,32 @@ impl VideorApp {
             Ok(video) => {
                 self.stop_preview_decoder();
                 self.stop_audio_preview();
-                self.clips = vec![Clip {
+                self.playing = false;
+                let (source, position) = if self.video.is_none() {
+                    self.undo_stack.clear();
+                    self.video = Some(video.clone());
+                    (0, 0.0)
+                } else {
+                    self.record_timeline_edit();
+                    let position = timeline_duration(&self.clips, &self.audio_clips, self.speed);
+                    self.additional_videos.push(video.clone());
+                    (self.additional_videos.len(), position)
+                };
+                self.clips.push(Clip {
+                    source,
                     start: 0.0,
                     end: video.duration,
-                    position: 0.0,
-                }];
-                self.undo_stack.clear();
-                self.selected_clip = Some(0);
+                    position,
+                });
+                self.selected_clip = Some(self.clips.len() - 1);
                 self.selected_audio_clip = None;
-                self.active_clip = 0;
-                self.current_time = 0.0;
-                self.playing = false;
+                self.active_clip = self.clips.len() - 1;
+                self.current_time = position;
                 self.last_preview_time = None;
                 self.preview = None;
                 self.preview_error = None;
                 self.audio_preview_error = None;
                 self.message = None;
-                self.video = Some(video);
             }
             Err(error) => self.message = Some((error, true)),
         }
@@ -192,10 +305,13 @@ impl VideorApp {
             return;
         };
         if self.clips.iter().any(|clip| {
+            let Some(source) = self.video_source(clip.source) else {
+                return true;
+            };
             !clip.start.is_finite()
                 || !clip.end.is_finite()
                 || clip.start < 0.0
-                || clip.end > video.duration
+                || clip.end > source.duration
                 || clip.end <= clip.start
                 || clip.position < 0.0
                 || !clip.position.is_finite()
@@ -226,8 +342,11 @@ impl VideorApp {
             return;
         };
         if let Ok(output_path) = output.canonicalize() {
-            let input_paths = std::iter::once(&video.path)
-                .chain(self.audio_clips.iter().map(|clip| &clip.media.path));
+            let input_paths = self
+                .video_sources()
+                .map(|source| source.path.clone())
+                .chain(self.audio_clips.iter().map(|clip| clip.media.path.clone()))
+                .collect::<Vec<_>>();
             for input_path in input_paths {
                 if input_path.canonicalize().ok().as_ref() == Some(&output_path) {
                     self.message = Some((
@@ -243,6 +362,7 @@ impl VideorApp {
         let (crf, preset) = quality_settings(codec, self.quality);
         let settings = ModuleExportSettings {
             video,
+            additional_videos: self.additional_videos.clone(),
             output,
             clips: self.clips.clone(),
             audio_clips: self.audio_clips.clone(),
@@ -268,13 +388,13 @@ impl VideorApp {
     pub(crate) fn export_mp3(&mut self) {
         let video = self.video.clone();
         let invalid_video_clips = self.clips.iter().any(|clip| {
-            let Some(video) = video.as_ref() else {
+            let Some(source) = self.video_source(clip.source) else {
                 return true;
             };
             !clip.start.is_finite()
                 || !clip.end.is_finite()
                 || clip.start < 0.0
-                || clip.end > video.duration
+                || clip.end > source.duration
                 || clip.end <= clip.start
                 || clip.position < 0.0
                 || !clip.position.is_finite()
@@ -295,12 +415,12 @@ impl VideorApp {
             ));
             return;
         }
-        let has_video_audio = video
-            .as_ref()
-            .map(|source| source.has_audio)
-            .unwrap_or(false)
-            && !self.mute_video_audio
-            && !self.clips.is_empty();
+        let has_video_audio = !self.mute_video_audio
+            && self.clips.iter().any(|clip| {
+                self.video_source(clip.source)
+                    .map(|source| source.has_audio)
+                    .unwrap_or(false)
+            });
         let has_added_audio = !self.mute_added_audio && !self.audio_clips.is_empty();
         if !has_video_audio && !has_added_audio {
             self.message = Some((
@@ -338,10 +458,11 @@ impl VideorApp {
         };
         let output = output.with_extension("mp3");
         if let Ok(output_path) = output.canonicalize() {
-            let input_paths = video
-                .iter()
-                .map(|source| &source.path)
-                .chain(self.audio_clips.iter().map(|clip| &clip.media.path));
+            let input_paths = self
+                .video_sources()
+                .map(|source| source.path.clone())
+                .chain(self.audio_clips.iter().map(|clip| clip.media.path.clone()))
+                .collect::<Vec<_>>();
             for input_path in input_paths {
                 if input_path.canonicalize().ok().as_ref() == Some(&output_path) {
                     self.message = Some((
@@ -354,6 +475,7 @@ impl VideorApp {
         }
         let settings = Mp3ExportSettings {
             video,
+            additional_videos: self.additional_videos.clone(),
             output,
             clips: self.clips.clone(),
             audio_clips: self.audio_clips.clone(),
@@ -465,6 +587,7 @@ impl VideorApp {
         self.clips.insert(
             index + 1,
             Clip {
+                source: clip.source,
                 start: split_source_time,
                 end: clip.end,
                 position: self.current_time,
@@ -537,7 +660,7 @@ impl VideorApp {
         self.last_preview_time = None;
     }
 
-    fn record_timeline_edit(&mut self) {
+    pub(crate) fn record_timeline_edit(&mut self) {
         self.undo_stack.push(TimelineEditSnapshot {
             clips: self.clips.clone(),
             audio_clips: self.audio_clips.clone(),
@@ -561,6 +684,7 @@ impl VideorApp {
         self.selected_audio_clip = snapshot.selected_audio_clip;
         self.active_clip = snapshot.active_clip;
         self.current_time = snapshot.current_time;
+        self.timeline_drag = None;
         self.playing = false;
         self.stop_preview_decoder();
         self.stop_audio_preview();
@@ -625,15 +749,17 @@ impl VideorApp {
             return;
         }
 
-        let Some(video) = self.video.as_ref() else {
-            return;
-        };
-        let Some(clip) = self.clips.iter().rev().find(|clip| {
+        let Some(clip) = self.clips.iter().rev().copied().find(|clip| {
             let end = clip.position + (clip.end - clip.start) / self.speed;
             self.current_time >= clip.position && self.current_time < end
         }) else {
             self.preview = None;
             self.last_preview_time = Some(self.current_time);
+            return;
+        };
+        let Some(video) = self.video_source(clip.source).cloned() else {
+            self.preview = None;
+            self.preview_error = Some("The selected video source is unavailable.".into());
             return;
         };
         let source_time = clip.start + (self.current_time - clip.position) * self.speed;
@@ -679,6 +805,7 @@ impl VideorApp {
 
 fn preview_audio_segments(
     video: Option<&crate::media::VideoInfo>,
+    additional_videos: &[crate::media::VideoInfo],
     video_clips: &[Clip],
     audio_clips: &[AudioClip],
     mute_video_audio: bool,
@@ -688,8 +815,13 @@ fn preview_audio_segments(
 ) -> Vec<AudioSegment> {
     let mut segments = Vec::new();
     if !mute_video_audio {
-        if let Some(video) = video.filter(|video| video.has_audio) {
-            for clip in video_clips {
+        for clip in video_clips {
+            let source = if clip.source == 0 {
+                video
+            } else {
+                additional_videos.get(clip.source - 1)
+            };
+            if let Some(video) = source.filter(|video| video.has_audio) {
                 if let Some(segment) = audio_segment(
                     video.path.clone(),
                     clip.start,

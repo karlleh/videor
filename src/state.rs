@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, Sender};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Clip {
+    pub(crate) source: usize,
     pub(crate) start: f64,
     pub(crate) end: f64,
     pub(crate) position: f64,
@@ -32,16 +33,31 @@ pub(crate) struct TimelineEditSnapshot {
     pub(crate) current_time: f64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TimelineTrimEdge {
+    Start,
+    End,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TimelineDrag {
+    pub(crate) audio: bool,
+    pub(crate) index: usize,
+    pub(crate) edge: TimelineTrimEdge,
+}
+
 pub(crate) const SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 pub(crate) const MAX_UNDO_STEPS: usize = 100;
 
 pub(crate) struct VideorApp {
     pub(crate) video: Option<VideoInfo>,
+    pub(crate) additional_videos: Vec<VideoInfo>,
     pub(crate) clips: Vec<Clip>,
     pub(crate) selected_clip: Option<usize>,
     pub(crate) audio_clips: Vec<AudioClip>,
     pub(crate) selected_audio_clip: Option<usize>,
     pub(crate) undo_stack: Vec<TimelineEditSnapshot>,
+    pub(crate) timeline_drag: Option<TimelineDrag>,
     pub(crate) mute_video_audio: bool,
     pub(crate) mute_added_audio: bool,
     pub(crate) active_clip: usize,
@@ -66,6 +82,8 @@ pub(crate) struct VideorApp {
     pub(crate) audio_preview: AudioPreview,
     pub(crate) audio_preview_error: Option<String>,
     pub(crate) preview_height: f32,
+    pub(crate) timeline_zoom: f32,
+    pub(crate) show_export_view: bool,
     pub(crate) export_rx: Option<Receiver<ExportEvent>>,
     pub(crate) cancel_tx: Option<Sender<()>>,
     pub(crate) export_progress: Option<f32>,
@@ -113,11 +131,13 @@ impl Default for VideorApp {
         });
         Self {
             video: None,
+            additional_videos: Vec::new(),
             clips: Vec::new(),
             selected_clip: None,
             audio_clips: Vec::new(),
             selected_audio_clip: None,
             undo_stack: Vec::new(),
+            timeline_drag: None,
             mute_video_audio: false,
             mute_added_audio: false,
             active_clip: 0,
@@ -141,7 +161,9 @@ impl Default for VideorApp {
             preview_error_rx,
             audio_preview,
             audio_preview_error: None,
-            preview_height: 650.0,
+            preview_height: 520.0,
+            timeline_zoom: 1.0,
+            show_export_view: false,
             export_rx: None,
             cancel_tx: None,
             export_progress: None,
@@ -150,6 +172,20 @@ impl Default for VideorApp {
             message: None,
             last_dropped_path: None,
         }
+    }
+}
+
+impl VideorApp {
+    pub(crate) fn video_source(&self, source: usize) -> Option<&VideoInfo> {
+        if source == 0 {
+            self.video.as_ref()
+        } else {
+            self.additional_videos.get(source - 1)
+        }
+    }
+
+    pub(crate) fn video_sources(&self) -> impl Iterator<Item = &VideoInfo> {
+        self.video.iter().chain(self.additional_videos.iter())
     }
 }
 

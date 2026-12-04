@@ -1,5 +1,19 @@
 use super::*;
 
+fn video_source(name: &str, has_audio: bool) -> VideoInfo {
+    VideoInfo {
+        path: PathBuf::from(name),
+        name: name.into(),
+        duration: 12.0,
+        size: 1024,
+        width: 1920,
+        height: 1080,
+        frame_rate: 30.0,
+        rotation: 0.0,
+        has_audio,
+    }
+}
+
 fn command_arguments(command: &Command) -> Vec<String> {
     command
         .get_args()
@@ -16,6 +30,7 @@ fn contains_pair(arguments: &[String], first: &str, second: &str) -> bool {
 #[test]
 fn audio_only_filter_graph_mixes_sources_at_timeline_positions() {
     let clips = vec![Clip {
+        source: 0,
         start: 1.0,
         end: 5.0,
         position: 3.0,
@@ -31,7 +46,15 @@ fn audio_only_filter_graph_mixes_sources_at_timeline_positions() {
         position: 5.0,
     }];
 
-    let graph = build_timeline_audio_filter_graph(&clips, &audio_clips, 1.0, true, 11.0).unwrap();
+    let graph = build_timeline_audio_filter_graph(
+        &clips,
+        &audio_clips,
+        1.0,
+        &[video_source("source.mp4", true)],
+        true,
+        11.0,
+    )
+    .unwrap();
 
     assert!(graph.contains("[0:a:0]"));
     assert!(graph.contains("[1:a:0]"));
@@ -45,12 +68,107 @@ fn audio_only_filter_graph_mixes_sources_at_timeline_positions() {
 #[test]
 fn audio_only_filter_graph_is_absent_when_no_audio_is_unmuted() {
     let clips = vec![Clip {
+        source: 0,
         start: 0.0,
         end: 4.0,
         position: 0.0,
     }];
 
-    assert!(build_timeline_audio_filter_graph(&clips, &[], 1.0, false, 4.0).is_none());
+    assert!(build_timeline_audio_filter_graph(
+        &clips,
+        &[],
+        1.0,
+        &[video_source("source.mp4", false)],
+        true,
+        4.0
+    )
+    .is_none());
+}
+
+#[test]
+fn mixed_video_sources_only_mix_audio_from_sources_that_have_audio() {
+    let clips = vec![
+        Clip {
+            source: 0,
+            start: 0.0,
+            end: 4.0,
+            position: 0.0,
+        },
+        Clip {
+            source: 1,
+            start: 0.0,
+            end: 4.0,
+            position: 4.0,
+        },
+    ];
+    let sources = [
+        video_source("with-audio.mp4", true),
+        video_source("silent.mp4", false),
+    ];
+
+    let graph = build_timeline_audio_filter_graph(&clips, &[], 1.0, &sources, true, 8.0).unwrap();
+
+    assert!(graph.contains("[0:a:0]"));
+    assert!(!graph.contains("[1:a:0]"));
+    assert!(graph.contains("amix=inputs=1"));
+}
+
+#[test]
+fn muted_video_audio_is_excluded_but_added_audio_remains_in_graph() {
+    let clips = vec![Clip {
+        source: 0,
+        start: 0.0,
+        end: 4.0,
+        position: 0.0,
+    }];
+    let audio_clips = vec![AudioClip {
+        media: crate::media::AudioInfo {
+            path: PathBuf::from("music.wav"),
+            name: "music.wav".into(),
+            duration: 8.0,
+        },
+        start: 0.0,
+        end: 4.0,
+        position: 0.0,
+    }];
+
+    let graph = build_timeline_audio_filter_graph(
+        &clips,
+        &audio_clips,
+        1.0,
+        &[video_source("source.mp4", true)],
+        false,
+        4.0,
+    )
+    .unwrap();
+
+    assert!(!graph.contains("[0:a:0]"));
+    assert!(graph.contains("[1:a:0]"));
+    assert!(graph.contains("amix=inputs=1"));
+}
+
+#[test]
+fn estimated_size_accounts_for_clips_from_multiple_video_sources() {
+    let sources = [
+        video_source("first.mp4", false),
+        video_source("second.mp4", false),
+    ];
+    let clips = [
+        Clip {
+            source: 0,
+            start: 0.0,
+            end: 6.0,
+            position: 0.0,
+        },
+        Clip {
+            source: 1,
+            start: 0.0,
+            end: 6.0,
+            position: 6.0,
+        },
+    ];
+
+    assert_eq!(estimated_size(&sources, &clips, 24, VideoCodec::H264), 1024);
 }
 
 #[test]
@@ -138,8 +256,10 @@ fn non_h264_full_video_exports_are_reencoded() {
             rotation: 0.0,
             has_audio: false,
         },
+        additional_videos: Vec::new(),
         output: PathBuf::new(),
         clips: vec![Clip {
+            source: 0,
             start: 0.0,
             end: 12.0,
             position: 0.0,

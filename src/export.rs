@@ -63,6 +63,7 @@ pub(crate) enum ExportEvent {
 
 pub(crate) struct ExportSettings {
     pub(crate) video: VideoInfo,
+    pub(crate) additional_videos: Vec<VideoInfo>,
     pub(crate) output: PathBuf,
     pub(crate) clips: Vec<Clip>,
     pub(crate) audio_clips: Vec<AudioClip>,
@@ -77,6 +78,7 @@ pub(crate) struct ExportSettings {
 
 pub(crate) struct Mp3ExportSettings {
     pub(crate) video: Option<VideoInfo>,
+    pub(crate) additional_videos: Vec<VideoInfo>,
     pub(crate) output: PathBuf,
     pub(crate) clips: Vec<Clip>,
     pub(crate) audio_clips: Vec<AudioClip>,
@@ -137,11 +139,13 @@ pub(crate) fn should_copy_full_video(settings: &ExportSettings) -> bool {
     settings.codec == VideoCodec::H264
         && settings.audio_clips.is_empty()
         && !(settings.mute_video_audio && settings.video.has_audio)
+        && settings.clips.first().map(|clip| clip.source) == Some(0)
         && should_copy_full_video_range(&settings.clips, settings.speed, settings.video.duration)
 }
 
 pub(crate) fn should_copy_full_video_range(clips: &[Clip], speed: f64, duration: f64) -> bool {
     clips.len() == 1
+        && clips[0].source == 0
         && (speed - 1.0).abs() < f64::EPSILON
         && clips[0].position.abs() < f64::EPSILON
         && (clips[0].start - 0.0).abs() < f64::EPSILON
@@ -152,7 +156,8 @@ pub(crate) fn build_timeline_filter_graph(
     clips: &[Clip],
     audio_clips: &[AudioClip],
     speed: f64,
-    has_video_audio: bool,
+    video_sources: &[VideoInfo],
+    include_video_audio: bool,
     width: u32,
     height: u32,
     frame_rate: f64,
@@ -184,9 +189,14 @@ pub(crate) fn build_timeline_filter_graph(
     }
     filters.push(format!("[{video_label}]null[vout]"));
 
-    if let Some(audio_graph) =
-        build_timeline_audio_filter_graph(clips, audio_clips, speed, has_video_audio, duration)
-    {
+    if let Some(audio_graph) = build_timeline_audio_filter_graph(
+        clips,
+        audio_clips,
+        speed,
+        video_sources,
+        include_video_audio,
+        duration,
+    ) {
         filters.extend(audio_graph.split(';').map(str::to_owned));
     }
     filters.join(";")
@@ -196,13 +206,19 @@ pub(crate) fn build_timeline_audio_filter_graph(
     clips: &[Clip],
     audio_clips: &[AudioClip],
     speed: f64,
-    has_video_audio: bool,
+    video_sources: &[VideoInfo],
+    include_video_audio: bool,
     duration: f64,
 ) -> Option<String> {
     let mut filters = Vec::new();
     let mut audio_labels = Vec::new();
-    if has_video_audio {
-        for (index, clip) in clips.iter().enumerate() {
+    for (index, clip) in clips.iter().enumerate() {
+        if include_video_audio
+            && video_sources
+                .get(clip.source)
+                .map(|video| video.has_audio)
+                .unwrap_or(false)
+        {
             let label = format!("va{index}");
             filters.push(format!(
                 "[{index}:a:0]asetpts=PTS-STARTPTS,atempo={speed:.6},adelay={}:all=1[{label}]",
@@ -425,19 +441,27 @@ fn command_nvenc_encoder(command: &mut Command, encoder: &str, crf: u8, preset: 
 mod tests;
 
 pub(crate) fn estimated_size(
-    video: &VideoInfo,
-    output_duration: f64,
+    video_sources: &[VideoInfo],
+    clips: &[Clip],
     crf: u8,
     codec: VideoCodec,
 ) -> u64 {
-    let retained_fraction = output_duration.max(0.0) / video.duration;
+    let retained_size = clips
+        .iter()
+        .filter_map(|clip| {
+            let video = video_sources.get(clip.source)?;
+            if video.duration <= 0.0 {
+                return None;
+            }
+            Some(video.size as f64 * ((clip.end - clip.start).max(0.0) / video.duration))
+        })
+        .sum::<f64>();
     let codec_factor = match codec {
         VideoCodec::H264 => 1.0,
         VideoCodec::H265 => 0.75,
         VideoCodec::Av1 => 0.6,
     };
-    (video.size as f64 * retained_fraction * 2.0_f64.powf((24.0 - crf as f64) / 6.0) * codec_factor)
-        .max(1.0) as u64
+    (retained_size * 2.0_f64.powf((24.0 - crf as f64) / 6.0) * codec_factor).max(1.0) as u64
 }
 
 pub(crate) fn run_export(
@@ -447,6 +471,19 @@ pub(crate) fn run_export(
 ) {
     let duration = timeline_duration(&settings.clips, &settings.audio_clips, settings.speed);
     let temporary = temporary_export_path(&settings.output, "mp4");
+    let video_sources = std::iter::once(settings.video.clone())
+        .chain(settings.additional_videos.iter().cloned())
+        .collect::<Vec<_>>();
+    if settings
+        .clips
+        .iter()
+        .any(|clip| clip.source >= video_sources.len())
+    {
+        let _ = events.send(ExportEvent::Failed(
+            "A video clip refers to a missing source file.".into(),
+        ));
+        return;
+    }
     let copy_full_video = should_copy_full_video(&settings);
     let mut command = command_without_console(ffmpeg_executable());
     command.args(["-y", "-hide_banner", "-loglevel", "error"]);
@@ -455,8 +492,13 @@ pub(crate) fn run_export(
         command.args(["-map", "0:v:0", "-map", "0:a:0?"]);
         command.args(["-c", "copy"]);
     } else {
-        let has_video_audio =
-            settings.video.has_audio && !settings.mute_video_audio && !settings.clips.is_empty();
+        let has_video_audio = !settings.mute_video_audio
+            && settings.clips.iter().any(|clip| {
+                video_sources
+                    .get(clip.source)
+                    .map(|video| video.has_audio)
+                    .unwrap_or(false)
+            });
         let has_added_audio = !settings.mute_added_audio && !settings.audio_clips.is_empty();
         let audio_clips = if settings.mute_added_audio {
             &[][..]
@@ -470,7 +512,7 @@ pub(crate) fn run_export(
                 .arg("-t")
                 .arg(format!("{:.3}", clip.end - clip.start))
                 .arg("-i")
-                .arg(&settings.video.path);
+                .arg(&video_sources[clip.source].path);
         }
         for clip in &settings.audio_clips {
             command
@@ -485,7 +527,8 @@ pub(crate) fn run_export(
             &settings.clips,
             audio_clips,
             settings.speed,
-            has_video_audio,
+            &video_sources,
+            !settings.mute_video_audio,
             settings.video.width,
             settings.video.height,
             settings.video.frame_rate,
@@ -528,13 +571,22 @@ pub(crate) fn run_mp3_export(
     cancel: Receiver<()>,
 ) {
     let duration = timeline_duration(&settings.clips, &settings.audio_clips, settings.speed);
-    let has_video_audio = settings
+    let video_sources = settings
         .video
-        .as_ref()
-        .map(|video| video.has_audio)
-        .unwrap_or(false)
-        && !settings.mute_video_audio
-        && !settings.clips.is_empty();
+        .iter()
+        .chain(settings.additional_videos.iter())
+        .cloned()
+        .collect::<Vec<_>>();
+    if settings
+        .clips
+        .iter()
+        .any(|clip| clip.source >= video_sources.len())
+    {
+        let _ = events.send(ExportEvent::Failed(
+            "A video clip refers to a missing source file.".into(),
+        ));
+        return;
+    }
     let audio_clips = if settings.mute_added_audio {
         &[][..]
     } else {
@@ -544,7 +596,8 @@ pub(crate) fn run_mp3_export(
         &settings.clips,
         audio_clips,
         settings.speed,
-        has_video_audio,
+        &video_sources,
+        !settings.mute_video_audio,
         duration,
     ) else {
         let _ = events.send(ExportEvent::Failed(
@@ -556,9 +609,9 @@ pub(crate) fn run_mp3_export(
     let mut command = command_without_console(ffmpeg_executable());
     command.args(["-y", "-hide_banner", "-loglevel", "error"]);
     for clip in &settings.clips {
-        let Some(video) = settings.video.as_ref() else {
+        let Some(video) = video_sources.get(clip.source) else {
             let _ = events.send(ExportEvent::Failed(
-                "A video source is required for video timeline clips.".into(),
+                "A video clip refers to a missing source file.".into(),
             ));
             return;
         };
