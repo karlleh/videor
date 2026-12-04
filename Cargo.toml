@@ -5,6 +5,7 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+cpal = "0.15"
 eframe = "0.31"
 egui_extras = { version = "0.31", default-features = false, features = ["svg"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

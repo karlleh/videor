@@ -21,6 +21,13 @@ pub(crate) struct VideoInfo {
     pub(crate) has_audio: bool,
 }
 
+#[derive(Clone)]
+pub(crate) struct AudioInfo {
+    pub(crate) path: PathBuf,
+    pub(crate) name: String,
+    pub(crate) duration: f64,
+}
+
 #[cfg(windows)]
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -78,6 +85,58 @@ pub(crate) fn inspect_video(path: &Path) -> Result<VideoInfo, String> {
         has_audio: streams
             .iter()
             .any(|stream| stream["codec_type"].as_str() == Some("audio")),
+    })
+}
+
+pub(crate) fn inspect_audio(path: &Path) -> Result<AudioInfo, String> {
+    let output = command_without_console(ffprobe_executable())
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=codec_type",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .map_err(|error| {
+            format!(
+                "FFprobe was not found. Install FFmpeg (which includes FFprobe), then restart Videor.\n{error}"
+            )
+        })?;
+    if !output.status.success() {
+        return Err(format!(
+            "FFprobe could not read this audio file:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let metadata: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("Could not read audio metadata: {error}"))?;
+    if !metadata["streams"]
+        .as_array()
+        .map(|streams| {
+            streams
+                .iter()
+                .any(|stream| stream["codec_type"].as_str() == Some("audio"))
+        })
+        .unwrap_or(false)
+    {
+        return Err("This file does not contain an audio stream.".into());
+    }
+    let duration = metadata["format"]["duration"]
+        .as_str()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .ok_or("Could not read this audio file's duration.")?;
+    Ok(AudioInfo {
+        path: path.to_path_buf(),
+        name: path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string(),
+        duration,
     })
 }
 

@@ -102,7 +102,11 @@ fn non_h264_full_video_exports_are_reencoded() {
         clips: vec![Clip {
             start: 0.0,
             end: 12.0,
+            position: 0.0,
         }],
+        audio_clips: Vec::new(),
+        mute_video_audio: false,
+        mute_added_audio: false,
         speed: 1.0,
         crf: 24,
         preset: "medium",
@@ -110,6 +114,11 @@ fn non_h264_full_video_exports_are_reencoded() {
         codec: VideoCodec::H264,
     };
 
+    assert!(should_copy_full_video(&settings));
+    settings.video.has_audio = true;
+    settings.mute_video_audio = true;
+    assert!(!should_copy_full_video(&settings));
+    settings.mute_video_audio = false;
     assert!(should_copy_full_video(&settings));
     settings.codec = VideoCodec::H265;
     assert!(!should_copy_full_video(&settings));

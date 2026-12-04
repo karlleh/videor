@@ -1,7 +1,8 @@
 use std::time::{Duration, Instant};
 
+use crate::audio_preview::AudioPreview;
 use crate::export::ExportEvent;
-use crate::media::VideoInfo;
+use crate::media::{AudioInfo, VideoInfo};
 use crate::preview::{PreviewCommand, PreviewDecoderError, PreviewFrame};
 use eframe::egui::TextureHandle;
 use std::path::PathBuf;
@@ -11,6 +12,15 @@ use std::sync::mpsc::{Receiver, Sender};
 pub(crate) struct Clip {
     pub(crate) start: f64,
     pub(crate) end: f64,
+    pub(crate) position: f64,
+}
+
+#[derive(Clone)]
+pub(crate) struct AudioClip {
+    pub(crate) media: AudioInfo,
+    pub(crate) start: f64,
+    pub(crate) end: f64,
+    pub(crate) position: f64,
 }
 
 pub(crate) const SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
@@ -19,6 +29,10 @@ pub(crate) struct VideorApp {
     pub(crate) video: Option<VideoInfo>,
     pub(crate) clips: Vec<Clip>,
     pub(crate) selected_clip: Option<usize>,
+    pub(crate) audio_clips: Vec<AudioClip>,
+    pub(crate) selected_audio_clip: Option<usize>,
+    pub(crate) mute_video_audio: bool,
+    pub(crate) mute_added_audio: bool,
     pub(crate) active_clip: usize,
     pub(crate) speed: f64,
     pub(crate) quality: usize,
@@ -38,6 +52,8 @@ pub(crate) struct VideorApp {
     pub(crate) preview_command_tx: Sender<PreviewCommand>,
     pub(crate) preview_frame_rx: Receiver<PreviewFrame>,
     pub(crate) preview_error_rx: Receiver<PreviewDecoderError>,
+    pub(crate) audio_preview: AudioPreview,
+    pub(crate) audio_preview_error: Option<String>,
     pub(crate) preview_height: f32,
     pub(crate) export_rx: Option<Receiver<ExportEvent>>,
     pub(crate) cancel_tx: Option<Sender<()>>,
@@ -52,6 +68,7 @@ impl Default for VideorApp {
     fn default() -> Self {
         let (preview_command_tx, preview_frame_rx, preview_error_rx) =
             crate::preview::create_preview_decoder();
+        let audio_preview = AudioPreview::new();
         let available_encoders: [Vec<crate::export::VideoEncoder>; 3] =
             std::array::from_fn(|index| {
                 crate::export::available_video_encoders(crate::export::CODECS[index].2)
@@ -87,6 +104,10 @@ impl Default for VideorApp {
             video: None,
             clips: Vec::new(),
             selected_clip: None,
+            audio_clips: Vec::new(),
+            selected_audio_clip: None,
+            mute_video_audio: false,
+            mute_added_audio: false,
             active_clip: 0,
             speed: 1.0,
             quality: 1,
@@ -106,6 +127,8 @@ impl Default for VideorApp {
             preview_command_tx,
             preview_frame_rx,
             preview_error_rx,
+            audio_preview,
+            audio_preview_error: None,
             preview_height: 650.0,
             export_rx: None,
             cancel_tx: None,
@@ -118,28 +141,17 @@ impl Default for VideorApp {
     }
 }
 
-pub(crate) fn total_duration(clips: &[Clip]) -> f64 {
+pub(crate) fn timeline_duration(clips: &[Clip], audio_clips: &[AudioClip], speed: f64) -> f64 {
+    let speed = speed.max(f64::EPSILON);
     clips
         .iter()
-        .map(|clip| (clip.end - clip.start).max(0.0))
-        .sum()
-}
-
-pub(crate) fn reorder_clip(clips: &mut Vec<Clip>, from: usize, insertion: usize) -> Option<usize> {
-    if from >= clips.len() {
-        return None;
-    }
-    let target = if from < insertion {
-        insertion.saturating_sub(1)
-    } else {
-        insertion
-    }
-    .min(clips.len() - 1);
-    if from != target {
-        let clip = clips.remove(from);
-        clips.insert(target, clip);
-    }
-    Some(target)
+        .map(|clip| clip.position + (clip.end - clip.start).max(0.0) / speed)
+        .chain(
+            audio_clips
+                .iter()
+                .map(|clip| clip.position + (clip.end - clip.start).max(0.0) / speed),
+        )
+        .fold(0.0, f64::max)
 }
 
 pub(crate) fn format_time(seconds: f64) -> String {

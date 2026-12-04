@@ -1,5 +1,5 @@
 use crate::media::{command_without_console, ffmpeg_executable, VideoInfo};
-use crate::state::{total_duration, Clip};
+use crate::state::{timeline_duration, AudioClip, Clip};
 use std::{
     fs,
     io::{BufRead, BufReader, Read},
@@ -65,6 +65,9 @@ pub(crate) struct ExportSettings {
     pub(crate) video: VideoInfo,
     pub(crate) output: PathBuf,
     pub(crate) clips: Vec<Clip>,
+    pub(crate) audio_clips: Vec<AudioClip>,
+    pub(crate) mute_video_audio: bool,
+    pub(crate) mute_added_audio: bool,
     pub(crate) speed: f64,
     pub(crate) crf: u8,
     pub(crate) preset: &'static str,
@@ -122,40 +125,84 @@ pub(crate) fn available_video_encoders(codec: VideoCodec) -> Vec<VideoEncoder> {
 
 pub(crate) fn should_copy_full_video(settings: &ExportSettings) -> bool {
     settings.codec == VideoCodec::H264
+        && settings.audio_clips.is_empty()
+        && !(settings.mute_video_audio && settings.video.has_audio)
         && should_copy_full_video_range(&settings.clips, settings.speed, settings.video.duration)
 }
 
 pub(crate) fn should_copy_full_video_range(clips: &[Clip], speed: f64, duration: f64) -> bool {
     clips.len() == 1
         && (speed - 1.0).abs() < f64::EPSILON
+        && clips[0].position.abs() < f64::EPSILON
         && (clips[0].start - 0.0).abs() < f64::EPSILON
         && (clips[0].end - duration).abs() < 0.001
 }
 
-pub(crate) fn build_export_filter_graph(clip_count: usize, speed: f64, has_audio: bool) -> String {
-    if clip_count == 0 {
-        return String::new();
-    }
-    let mut filters = Vec::new();
-    let mut concat_inputs = Vec::new();
-    for index in 0..clip_count {
+pub(crate) fn build_timeline_filter_graph(
+    clips: &[Clip],
+    audio_clips: &[AudioClip],
+    speed: f64,
+    has_video_audio: bool,
+    width: u32,
+    height: u32,
+    frame_rate: f64,
+    duration: f64,
+) -> String {
+    let mut filters = vec![format!(
+        "color=c=black:s={}x{}:r={frame_rate:.3}:d={duration:.6},format=yuv420p[base0]",
+        width.max(2) + width.max(2) % 2,
+        height.max(2) + height.max(2) % 2
+    )];
+    let mut video_label = "base0".to_string();
+    for (index, clip) in clips.iter().enumerate() {
+        let next = format!("base{}", index + 1);
+        let clip_duration = (clip.end - clip.start) / speed;
         filters.push(format!(
-            "[{index}:v:0]setpts=PTS-STARTPTS,setpts=PTS/{speed:.6}[v{index}]"
+            "[{index}:v:0]setpts=PTS-STARTPTS,setpts=PTS/{speed:.6}+{:.6}/TB,scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{index}]",
+            clip.position,
+            width.max(2) + width.max(2) % 2,
+            height.max(2) + height.max(2) % 2,
+            width.max(2) + width.max(2) % 2,
+            height.max(2) + height.max(2) % 2
         ));
-        concat_inputs.push(format!("[v{index}]"));
-        if has_audio {
+        filters.push(format!(
+            "[{video_label}][v{index}]overlay=0:0:eof_action=pass:enable='between(t,{:.6},{:.6})'[{next}]",
+            clip.position,
+            clip.position + clip_duration
+        ));
+        video_label = next;
+    }
+    filters.push(format!("[{video_label}]null[vout]"));
+
+    let mut audio_labels = Vec::new();
+    if has_video_audio {
+        for (index, clip) in clips.iter().enumerate() {
+            let label = format!("va{index}");
             filters.push(format!(
-                "[{index}:a:0]asetpts=PTS-STARTPTS,atempo={speed:.6}[a{index}]"
+                "[{index}:a:0]asetpts=PTS-STARTPTS,atempo={speed:.6},adelay={}:all=1[{label}]",
+                (clip.position * 1000.0).round() as u64
             ));
-            concat_inputs.push(format!("[a{index}]"));
+            audio_labels.push(format!("[{label}]"));
         }
     }
-    filters.push(format!(
-        "{}concat=n={clip_count}:v=1:a={}[vout]{}",
-        concat_inputs.join(""),
-        if has_audio { 1 } else { 0 },
-        if has_audio { "[aout]" } else { "" }
-    ));
+    let video_input_count = clips.len();
+    for (index, clip) in audio_clips.iter().enumerate() {
+        let label = format!("a{index}");
+        let input = video_input_count + index;
+        filters.push(format!(
+            "[{input}:a:0]atrim=start=0:duration={:.6},asetpts=PTS-STARTPTS,atempo={speed:.6},adelay={}:all=1[{label}]",
+            clip.end - clip.start,
+            (clip.position * 1000.0).round() as u64
+        ));
+        audio_labels.push(format!("[{label}]"));
+    }
+    if !audio_labels.is_empty() {
+        filters.push(format!(
+            "{}amix=inputs={}:duration=longest:dropout_transition=0,apad,atrim=duration={duration:.6}[aout]",
+            audio_labels.join(""),
+            audio_labels.len()
+        ));
+    }
     filters.join(";")
 }
 
@@ -353,12 +400,11 @@ mod tests;
 
 pub(crate) fn estimated_size(
     video: &VideoInfo,
-    timeline_duration: f64,
-    speed: f64,
+    output_duration: f64,
     crf: u8,
     codec: VideoCodec,
 ) -> u64 {
-    let retained_fraction = (timeline_duration.max(0.0) / video.duration) / speed;
+    let retained_fraction = output_duration.max(0.0) / video.duration;
     let codec_factor = match codec {
         VideoCodec::H264 => 1.0,
         VideoCodec::H265 => 0.75,
@@ -381,7 +427,7 @@ pub(crate) fn run_export(
     let temporary = settings
         .output
         .with_file_name(format!(".{stem}-{}.tmp.mp4", std::process::id()));
-    let duration = total_duration(&settings.clips) / settings.speed;
+    let duration = timeline_duration(&settings.clips, &settings.audio_clips, settings.speed);
     let copy_full_video = should_copy_full_video(&settings);
     let mut command = command_without_console(ffmpeg_executable());
     command.args(["-y", "-hide_banner", "-loglevel", "error"]);
@@ -390,9 +436,14 @@ pub(crate) fn run_export(
         command.args(["-map", "0:v:0", "-map", "0:a:0?"]);
         command.args(["-c", "copy"]);
     } else {
-        let has_audio = settings.video.has_audio;
-        let filter_graph =
-            build_export_filter_graph(settings.clips.len(), settings.speed, has_audio);
+        let has_video_audio =
+            settings.video.has_audio && !settings.mute_video_audio && !settings.clips.is_empty();
+        let has_added_audio = !settings.mute_added_audio && !settings.audio_clips.is_empty();
+        let audio_clips = if settings.mute_added_audio {
+            &[][..]
+        } else {
+            &settings.audio_clips
+        };
         for clip in &settings.clips {
             command
                 .arg("-ss")
@@ -402,12 +453,34 @@ pub(crate) fn run_export(
                 .arg("-i")
                 .arg(&settings.video.path);
         }
+        for clip in &settings.audio_clips {
+            command
+                .arg("-ss")
+                .arg(format!("{:.3}", clip.start))
+                .arg("-t")
+                .arg(format!("{:.3}", clip.end - clip.start))
+                .arg("-i")
+                .arg(&clip.media.path);
+        }
+        let filter_graph = build_timeline_filter_graph(
+            &settings.clips,
+            audio_clips,
+            settings.speed,
+            has_video_audio,
+            settings.video.width,
+            settings.video.height,
+            settings.video.frame_rate,
+            duration,
+        );
         command
             .arg("-filter_complex")
             .arg(filter_graph)
             .args(["-map", "[vout]"]);
-        if has_audio {
-            command.args(["-map", "[aout]", "-c:a", "aac", "-b:a", "160k"]);
+        if has_video_audio || has_added_audio {
+            command.args(["-map", "[aout]"]);
+        }
+        if has_video_audio || has_added_audio {
+            command.args(["-c:a", "aac", "-b:a", "160k"]);
         }
         command_video_codec(
             &mut command,
