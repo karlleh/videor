@@ -14,6 +14,46 @@ fn contains_pair(arguments: &[String], first: &str, second: &str) -> bool {
 }
 
 #[test]
+fn audio_only_filter_graph_mixes_sources_at_timeline_positions() {
+    let clips = vec![Clip {
+        start: 1.0,
+        end: 5.0,
+        position: 3.0,
+    }];
+    let audio_clips = vec![AudioClip {
+        media: crate::media::AudioInfo {
+            path: PathBuf::from("music.wav"),
+            name: "music.wav".into(),
+            duration: 12.0,
+        },
+        start: 2.0,
+        end: 8.0,
+        position: 5.0,
+    }];
+
+    let graph = build_timeline_audio_filter_graph(&clips, &audio_clips, 1.0, true, 11.0).unwrap();
+
+    assert!(graph.contains("[0:a:0]"));
+    assert!(graph.contains("[1:a:0]"));
+    assert!(graph.contains("adelay=3000:all=1"));
+    assert!(graph.contains("adelay=5000:all=1"));
+    assert!(graph.contains("amix=inputs=2"));
+    assert!(graph.contains("atrim=duration=11.000000[aout]"));
+    assert!(!graph.contains("[vout]"));
+}
+
+#[test]
+fn audio_only_filter_graph_is_absent_when_no_audio_is_unmuted() {
+    let clips = vec![Clip {
+        start: 0.0,
+        end: 4.0,
+        position: 0.0,
+    }];
+
+    assert!(build_timeline_audio_filter_graph(&clips, &[], 1.0, false, 4.0).is_none());
+}
+
+#[test]
 fn codec_quality_settings_use_codec_appropriate_crf_ranges() {
     assert_eq!(quality_settings(VideoCodec::H264, 1), (24, "medium"));
     assert_eq!(quality_settings(VideoCodec::H265, 1), (28, "medium"));

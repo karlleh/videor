@@ -3,7 +3,8 @@ use std::{path::PathBuf, sync::mpsc, thread, time::Instant};
 
 use crate::audio_preview::{AudioPreviewRequest, AudioSegment};
 use crate::export::{
-    quality_settings, ExportEvent, ExportSettings as ModuleExportSettings, CODECS, ENCODERS,
+    quality_settings, ExportEvent, ExportSettings as ModuleExportSettings, Mp3ExportSettings,
+    CODECS, ENCODERS,
 };
 use crate::preview::PreviewCommand;
 pub(crate) use crate::state::VideorApp;
@@ -256,6 +257,113 @@ impl VideorApp {
         let (event_tx, event_rx) = mpsc::channel();
         let (cancel_tx, cancel_rx) = mpsc::channel();
         thread::spawn(move || crate::export::run_export(settings, event_tx, cancel_rx));
+        self.export_rx = Some(event_rx);
+        self.cancel_tx = Some(cancel_tx);
+        self.export_progress = Some(0.0);
+        self.export_started_at = Some(Instant::now());
+        self.export_elapsed = None;
+        self.message = None;
+    }
+
+    pub(crate) fn export_mp3(&mut self) {
+        let video = self.video.clone();
+        let invalid_video_clips = self.clips.iter().any(|clip| {
+            let Some(video) = video.as_ref() else {
+                return true;
+            };
+            !clip.start.is_finite()
+                || !clip.end.is_finite()
+                || clip.start < 0.0
+                || clip.end > video.duration
+                || clip.end <= clip.start
+                || clip.position < 0.0
+                || !clip.position.is_finite()
+        });
+        let invalid_audio_clips = self.audio_clips.iter().any(|clip| {
+            !clip.start.is_finite()
+                || !clip.end.is_finite()
+                || clip.start < 0.0
+                || clip.end > clip.media.duration
+                || clip.end <= clip.start
+                || clip.position < 0.0
+                || !clip.position.is_finite()
+        });
+        if invalid_video_clips || invalid_audio_clips {
+            self.message = Some((
+                "The timeline contains an invalid audio or video clip.".into(),
+                true,
+            ));
+            return;
+        }
+        let has_video_audio = video
+            .as_ref()
+            .map(|source| source.has_audio)
+            .unwrap_or(false)
+            && !self.mute_video_audio
+            && !self.clips.is_empty();
+        let has_added_audio = !self.mute_added_audio && !self.audio_clips.is_empty();
+        if !has_video_audio && !has_added_audio {
+            self.message = Some((
+                "There is no unmuted audio to export. Unmute an audio source or add an audio clip."
+                    .into(),
+                true,
+            ));
+            return;
+        }
+        let Some(output) = rfd::FileDialog::new()
+            .set_file_name(format!(
+                "{}-audio.mp3",
+                video
+                    .as_ref()
+                    .map(|source| source
+                        .path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy())
+                    .or_else(|| {
+                        self.audio_clips.first().map(|clip| {
+                            clip.media
+                                .path
+                                .file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                        })
+                    })
+                    .unwrap_or_else(|| "videor".into())
+            ))
+            .add_filter("MP3 audio", &["mp3"])
+            .save_file()
+        else {
+            return;
+        };
+        let output = output.with_extension("mp3");
+        if let Ok(output_path) = output.canonicalize() {
+            let input_paths = video
+                .iter()
+                .map(|source| &source.path)
+                .chain(self.audio_clips.iter().map(|clip| &clip.media.path));
+            for input_path in input_paths {
+                if input_path.canonicalize().ok().as_ref() == Some(&output_path) {
+                    self.message = Some((
+                        "Choose a different output path so the source media is preserved.".into(),
+                        true,
+                    ));
+                    return;
+                }
+            }
+        }
+        let settings = Mp3ExportSettings {
+            video,
+            output,
+            clips: self.clips.clone(),
+            audio_clips: self.audio_clips.clone(),
+            mute_video_audio: self.mute_video_audio,
+            mute_added_audio: self.mute_added_audio,
+            speed: self.speed,
+        };
+        let (event_tx, event_rx) = mpsc::channel();
+        let (cancel_tx, cancel_rx) = mpsc::channel();
+        thread::spawn(move || crate::export::run_mp3_export(settings, event_tx, cancel_rx));
         self.export_rx = Some(event_rx);
         self.cancel_tx = Some(cancel_tx);
         self.export_progress = Some(0.0);

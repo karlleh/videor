@@ -841,7 +841,7 @@ impl VideorApp {
                 16.0,
             );
             ui.label(
-                RichText::new("Fine-tune your final video")
+                RichText::new("Export your timeline as MP4 video or MP3 audio")
                     .size(10.0)
                     .color(Color32::GRAY),
             );
@@ -1025,30 +1025,55 @@ impl VideorApp {
             if let Some(progress) = self.export_progress {
                 ui.add(
                     egui::ProgressBar::new(progress)
-                        .text(format!("{:.0}%  Exporting video…", progress * 100.0)),
+                    .text(format!("{:.0}%  Exporting…", progress * 100.0)),
                 );
                 if ui.button("Cancel export").clicked() {
                     if let Some(cancel) = &self.cancel_tx {
                         let _ = cancel.send(());
                     }
                 }
-            } else if ui
-                .add_enabled(
-                    self.video.is_some()
-                        && (!self.clips.is_empty() || !self.audio_clips.is_empty()),
-                    egui::Button::image_and_text(
-                        lucide_icon(
-                            egui::include_image!("../assets/lucide/download.svg"),
-                            16.0,
-                            Color32::WHITE,
-                        ),
-                        "Export video · MP4",
+            } else {
+                let has_audio_source = !self.audio_clips.is_empty()
+                    || self
+                        .video
+                        .as_ref()
+                        .map(|video| video.has_audio && !self.clips.is_empty())
+                        .unwrap_or(false);
+                if ui
+                    .add_enabled(
+                        has_audio_source,
+                        egui::Button::image_and_text(
+                            lucide_icon(
+                                egui::include_image!("../assets/lucide/download.svg"),
+                                16.0,
+                                Color32::WHITE,
+                            ),
+                            "Export audio · MP3",
+                        )
+                        .image_tint_follows_text_color(true),
                     )
-                    .image_tint_follows_text_color(true),
-                )
-                .clicked()
-            {
-                self.export();
+                    .clicked()
+                {
+                    self.export_mp3();
+                }
+                if ui
+                    .add_enabled(
+                        self.video.is_some()
+                            && (!self.clips.is_empty() || !self.audio_clips.is_empty()),
+                        egui::Button::image_and_text(
+                            lucide_icon(
+                                egui::include_image!("../assets/lucide/download.svg"),
+                                16.0,
+                                Color32::WHITE,
+                            ),
+                            "Export video · MP4",
+                        )
+                        .image_tint_follows_text_color(true),
+                    )
+                    .clicked()
+                {
+                    self.export();
+                }
             }
             if let Some(elapsed) = self
                 .export_started_at

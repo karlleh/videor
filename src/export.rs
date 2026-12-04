@@ -75,6 +75,16 @@ pub(crate) struct ExportSettings {
     pub(crate) codec: VideoCodec,
 }
 
+pub(crate) struct Mp3ExportSettings {
+    pub(crate) video: Option<VideoInfo>,
+    pub(crate) output: PathBuf,
+    pub(crate) clips: Vec<Clip>,
+    pub(crate) audio_clips: Vec<AudioClip>,
+    pub(crate) mute_video_audio: bool,
+    pub(crate) mute_added_audio: bool,
+    pub(crate) speed: f64,
+}
+
 pub(crate) fn quality_settings(codec: VideoCodec, quality: usize) -> (u8, &'static str) {
     let preset = QUALITY[quality].3;
     let crf = match codec {
@@ -174,6 +184,22 @@ pub(crate) fn build_timeline_filter_graph(
     }
     filters.push(format!("[{video_label}]null[vout]"));
 
+    if let Some(audio_graph) =
+        build_timeline_audio_filter_graph(clips, audio_clips, speed, has_video_audio, duration)
+    {
+        filters.extend(audio_graph.split(';').map(str::to_owned));
+    }
+    filters.join(";")
+}
+
+pub(crate) fn build_timeline_audio_filter_graph(
+    clips: &[Clip],
+    audio_clips: &[AudioClip],
+    speed: f64,
+    has_video_audio: bool,
+    duration: f64,
+) -> Option<String> {
+    let mut filters = Vec::new();
     let mut audio_labels = Vec::new();
     if has_video_audio {
         for (index, clip) in clips.iter().enumerate() {
@@ -185,10 +211,9 @@ pub(crate) fn build_timeline_filter_graph(
             audio_labels.push(format!("[{label}]"));
         }
     }
-    let video_input_count = clips.len();
     for (index, clip) in audio_clips.iter().enumerate() {
         let label = format!("a{index}");
-        let input = video_input_count + index;
+        let input = clips.len() + index;
         filters.push(format!(
             "[{input}:a:0]atrim=start=0:duration={:.6},asetpts=PTS-STARTPTS,atempo={speed:.6},adelay={}:all=1[{label}]",
             clip.end - clip.start,
@@ -196,14 +221,15 @@ pub(crate) fn build_timeline_filter_graph(
         ));
         audio_labels.push(format!("[{label}]"));
     }
-    if !audio_labels.is_empty() {
-        filters.push(format!(
-            "{}amix=inputs={}:duration=longest:dropout_transition=0,apad,atrim=duration={duration:.6}[aout]",
-            audio_labels.join(""),
-            audio_labels.len()
-        ));
+    if audio_labels.is_empty() {
+        return None;
     }
-    filters.join(";")
+    filters.push(format!(
+        "{}amix=inputs={}:duration=longest:dropout_transition=0,apad,atrim=duration={duration:.6}[aout]",
+        audio_labels.join(""),
+        audio_labels.len()
+    ));
+    Some(filters.join(";"))
 }
 
 fn probe_encoder(name: &str) -> bool {
@@ -419,15 +445,8 @@ pub(crate) fn run_export(
     events: Sender<ExportEvent>,
     cancel: Receiver<()>,
 ) {
-    let stem = settings
-        .output
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy();
-    let temporary = settings
-        .output
-        .with_file_name(format!(".{stem}-{}.tmp.mp4", std::process::id()));
     let duration = timeline_duration(&settings.clips, &settings.audio_clips, settings.speed);
+    let temporary = temporary_export_path(&settings.output, "mp4");
     let copy_full_video = should_copy_full_video(&settings);
     let mut command = command_without_console(ffmpeg_executable());
     command.args(["-y", "-hide_banner", "-loglevel", "error"]);
@@ -492,9 +511,114 @@ pub(crate) fn run_export(
     }
     command
         .args(["-movflags", "+faststart", "-progress", "pipe:1", "-nostats"])
-        .arg(&temporary)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .arg(&temporary);
+    run_ffmpeg_export(
+        command,
+        duration,
+        settings.output,
+        temporary,
+        events,
+        cancel,
+    );
+}
+
+pub(crate) fn run_mp3_export(
+    settings: Mp3ExportSettings,
+    events: Sender<ExportEvent>,
+    cancel: Receiver<()>,
+) {
+    let duration = timeline_duration(&settings.clips, &settings.audio_clips, settings.speed);
+    let has_video_audio = settings
+        .video
+        .as_ref()
+        .map(|video| video.has_audio)
+        .unwrap_or(false)
+        && !settings.mute_video_audio
+        && !settings.clips.is_empty();
+    let audio_clips = if settings.mute_added_audio {
+        &[][..]
+    } else {
+        &settings.audio_clips
+    };
+    let Some(filter_graph) = build_timeline_audio_filter_graph(
+        &settings.clips,
+        audio_clips,
+        settings.speed,
+        has_video_audio,
+        duration,
+    ) else {
+        let _ = events.send(ExportEvent::Failed(
+            "There is no unmuted audio to export. Unmute an audio source or add an audio clip."
+                .into(),
+        ));
+        return;
+    };
+    let mut command = command_without_console(ffmpeg_executable());
+    command.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    for clip in &settings.clips {
+        let Some(video) = settings.video.as_ref() else {
+            let _ = events.send(ExportEvent::Failed(
+                "A video source is required for video timeline clips.".into(),
+            ));
+            return;
+        };
+        command
+            .arg("-ss")
+            .arg(format!("{:.3}", clip.start))
+            .arg("-t")
+            .arg(format!("{:.3}", clip.end - clip.start))
+            .arg("-i")
+            .arg(&video.path);
+    }
+    for clip in &settings.audio_clips {
+        command
+            .arg("-ss")
+            .arg(format!("{:.3}", clip.start))
+            .arg("-t")
+            .arg(format!("{:.3}", clip.end - clip.start))
+            .arg("-i")
+            .arg(&clip.media.path);
+    }
+    command.args([
+        "-filter_complex",
+        &filter_graph,
+        "-map",
+        "[aout]",
+        "-vn",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "192k",
+        "-progress",
+        "pipe:1",
+        "-nostats",
+    ]);
+    let temporary = temporary_export_path(&settings.output, "mp3");
+    command.arg(&temporary);
+    run_ffmpeg_export(
+        command,
+        duration,
+        settings.output,
+        temporary,
+        events,
+        cancel,
+    );
+}
+
+fn temporary_export_path(output: &PathBuf, extension: &str) -> PathBuf {
+    let stem = output.file_stem().unwrap_or_default().to_string_lossy();
+    output.with_file_name(format!(".{stem}-{}.tmp.{extension}", std::process::id()))
+}
+
+fn run_ffmpeg_export(
+    mut command: Command,
+    duration: f64,
+    output: PathBuf,
+    temporary: PathBuf,
+    events: Sender<ExportEvent>,
+    cancel: Receiver<()>,
+) {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -577,7 +701,7 @@ pub(crate) fn run_export(
     let result = fs::metadata(&temporary)
         .map_err(|error| format!("Could not read the finished export: {error}"))
         .and_then(|metadata| {
-            fs::copy(&temporary, &settings.output)
+            fs::copy(&temporary, &output)
                 .map(|_| metadata.len())
                 .map_err(|error| format!("Could not save the export: {error}"))
         });
@@ -585,7 +709,7 @@ pub(crate) fn run_export(
     match result {
         Ok(size) => {
             let _ = events.send(ExportEvent::Progress(1.0));
-            let _ = events.send(ExportEvent::Finished(settings.output, size));
+            let _ = events.send(ExportEvent::Finished(output, size));
         }
         Err(error) => {
             let _ = events.send(ExportEvent::Failed(error));
