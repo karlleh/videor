@@ -1,12 +1,13 @@
 use eframe::egui;
 use std::{path::PathBuf, sync::mpsc, thread, time::Instant};
 
+use crate::audio_preview::{AudioPreviewRequest, AudioSegment};
 use crate::export::{
     quality_settings, ExportEvent, ExportSettings as ModuleExportSettings, CODECS, ENCODERS,
 };
 use crate::preview::PreviewCommand;
 pub(crate) use crate::state::VideorApp;
-use crate::state::{format_size, total_duration, Clip};
+use crate::state::{format_size, timeline_duration, AudioClip, Clip};
 
 impl VideorApp {
     pub(crate) fn start_preview_decoder(&mut self) {
@@ -14,6 +15,14 @@ impl VideorApp {
             return;
         }
         let Some(video) = self.video.as_ref() else {
+            return;
+        };
+        let Some(clip) = self.clips.iter().rev().find(|clip| {
+            let end = clip.position + (clip.end - clip.start) / self.speed;
+            self.current_time >= clip.position && self.current_time < end
+        }) else {
+            self.preview = None;
+            self.stop_preview_decoder();
             return;
         };
         let (width, height) = crate::preview::preview_dimensions(video);
@@ -24,7 +33,7 @@ impl VideorApp {
             .send(PreviewCommand::Start {
                 generation: self.preview_generation,
                 path: video.path.clone(),
-                time: self.current_time,
+                time: clip.start + (self.current_time - clip.position) * self.speed,
                 speed: self.speed,
                 width,
                 height,
@@ -42,21 +51,73 @@ impl VideorApp {
         }
     }
 
+    pub(crate) fn start_audio_preview(&mut self) {
+        let duration = timeline_duration(&self.clips, &self.audio_clips, self.speed);
+        let remaining_duration = duration - self.current_time;
+        if remaining_duration <= 0.0 {
+            self.stop_audio_preview();
+            return;
+        }
+
+        let segments = preview_audio_segments(
+            self.video.as_ref(),
+            &self.clips,
+            &self.audio_clips,
+            self.mute_video_audio,
+            self.mute_added_audio,
+            self.current_time,
+            self.speed,
+        );
+        if segments.is_empty() {
+            self.stop_audio_preview();
+            self.audio_preview_error = None;
+            return;
+        }
+
+        let request = AudioPreviewRequest {
+            segments,
+            speed: self.speed,
+            duration: remaining_duration,
+        };
+        match self.audio_preview.start(request) {
+            Ok(_) => self.audio_preview_error = None,
+            Err(error) => self.audio_preview_error = Some(error),
+        }
+    }
+
+    pub(crate) fn stop_audio_preview(&mut self) {
+        if let Err(error) = self.audio_preview.stop() {
+            self.audio_preview_error = Some(error);
+        }
+    }
+
+    pub(crate) fn update_audio_preview(&mut self) {
+        while let Ok(error) = self.audio_preview.try_recv_error() {
+            if error.generation == self.audio_preview.current_generation() {
+                self.audio_preview_error = Some(error.message);
+            }
+        }
+    }
+
     pub(crate) fn open_video(&mut self, path: PathBuf) {
         match crate::media::inspect_video(&path) {
             Ok(video) => {
                 self.stop_preview_decoder();
+                self.stop_audio_preview();
                 self.clips = vec![Clip {
                     start: 0.0,
                     end: video.duration,
+                    position: 0.0,
                 }];
                 self.selected_clip = Some(0);
+                self.selected_audio_clip = None;
                 self.active_clip = 0;
                 self.current_time = 0.0;
                 self.playing = false;
                 self.last_preview_time = None;
                 self.preview = None;
                 self.preview_error = None;
+                self.audio_preview_error = None;
                 self.message = None;
                 self.video = Some(video);
             }
@@ -93,18 +154,59 @@ impl VideorApp {
         }
     }
 
+    pub(crate) fn choose_audio(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter(
+                "Audio files",
+                &["mp3", "wav", "aac", "m4a", "flac", "ogg", "opus"],
+            )
+            .pick_file()
+        {
+            match crate::media::inspect_audio(&path) {
+                Ok(media) => {
+                    let position = self.current_time.max(0.0);
+                    self.audio_clips.push(AudioClip {
+                        end: media.duration,
+                        media,
+                        start: 0.0,
+                        position,
+                    });
+                    self.selected_audio_clip = Some(self.audio_clips.len() - 1);
+                    self.selected_clip = None;
+                    self.message = None;
+                    if self.playing {
+                        self.start_audio_preview();
+                    }
+                }
+                Err(error) => self.message = Some((error, true)),
+            }
+        }
+    }
+
     pub(crate) fn export(&mut self) {
         let Some(video) = self.video.clone() else {
             return;
         };
-        if self.clips.is_empty()
-            || self
-                .clips
-                .iter()
-                .any(|clip| clip.start < 0.0 || clip.end > video.duration || clip.end <= clip.start)
+        if self.clips.iter().any(|clip| {
+            !clip.start.is_finite()
+                || !clip.end.is_finite()
+                || clip.start < 0.0
+                || clip.end > video.duration
+                || clip.end <= clip.start
+                || clip.position < 0.0
+                || !clip.position.is_finite()
+        }) || self.audio_clips.iter().any(|clip| {
+            !clip.start.is_finite()
+                || !clip.end.is_finite()
+                || clip.start < 0.0
+                || clip.end > clip.media.duration
+                || clip.end <= clip.start
+                || clip.position < 0.0
+                || !clip.position.is_finite()
+        }) || (self.clips.is_empty() && self.audio_clips.is_empty())
         {
             self.message = Some((
-                "Add a valid clip to the timeline before exporting.".into(),
+                "Add a valid video or audio clip to the timeline before exporting.".into(),
                 true,
             ));
             return;
@@ -119,15 +221,17 @@ impl VideorApp {
         else {
             return;
         };
-        if let (Ok(output_path), Ok(input_path)) =
-            (output.canonicalize(), video.path.canonicalize())
-        {
-            if output_path == input_path {
-                self.message = Some((
-                    "Choose a different output path so the source video is preserved.".into(),
-                    true,
-                ));
-                return;
+        if let Ok(output_path) = output.canonicalize() {
+            let input_paths = std::iter::once(&video.path)
+                .chain(self.audio_clips.iter().map(|clip| &clip.media.path));
+            for input_path in input_paths {
+                if input_path.canonicalize().ok().as_ref() == Some(&output_path) {
+                    self.message = Some((
+                        "Choose a different output path so the source media is preserved.".into(),
+                        true,
+                    ));
+                    return;
+                }
             }
         }
 
@@ -137,6 +241,9 @@ impl VideorApp {
             video,
             output,
             clips: self.clips.clone(),
+            audio_clips: self.audio_clips.clone(),
+            mute_video_audio: self.mute_video_audio,
+            mute_added_audio: self.mute_added_audio,
             speed: self.speed,
             crf,
             preset,
@@ -192,46 +299,39 @@ impl VideorApp {
         if !self.playing {
             return;
         }
-        if self.clips.is_empty() {
+        let duration = timeline_duration(&self.clips, &self.audio_clips, self.speed);
+        if duration <= 0.0 {
             self.playing = false;
             self.stop_preview_decoder();
+            self.stop_audio_preview();
             self.last_preview_time = None;
             return;
         }
-
         let previous_clip = self.active_clip;
-        let mut remaining = elapsed * self.speed;
-        while remaining > 0.0 {
-            let Some(clip) = self.clips.get(self.active_clip).copied() else {
-                self.playing = false;
-                self.stop_preview_decoder();
-                self.last_preview_time = None;
-                return;
-            };
-            if self.current_time < clip.start || self.current_time >= clip.end {
-                self.current_time = clip.start;
-            }
-            let until_clip_end = clip.end - self.current_time;
-            if remaining < until_clip_end {
-                self.current_time += remaining;
-                break;
-            }
-            remaining -= until_clip_end;
-            if self.active_clip + 1 < self.clips.len() {
-                self.active_clip += 1;
-                self.selected_clip = Some(self.active_clip);
-                self.current_time = self.clips[self.active_clip].start;
-            } else {
-                self.current_time = clip.end;
-                self.playing = false;
-                break;
-            }
+        self.current_time += elapsed;
+        if self.current_time >= duration {
+            self.current_time = duration;
+            self.playing = false;
         }
+        self.active_clip = self
+            .clips
+            .iter()
+            .rposition(|clip| {
+                let end = clip.position + (clip.end - clip.start) / self.speed;
+                self.current_time >= clip.position && self.current_time < end
+            })
+            .unwrap_or(usize::MAX);
 
         if self.playing && self.active_clip != previous_clip {
-            self.start_preview_decoder();
+            if self.active_clip == usize::MAX {
+                self.stop_preview_decoder();
+                self.preview = None;
+            } else {
+                self.start_preview_decoder();
+            }
         } else if !self.playing {
             self.stop_preview_decoder();
+            self.stop_audio_preview();
             self.last_preview_time = None;
         }
     }
@@ -243,15 +343,19 @@ impl VideorApp {
         let Some(clip) = self.clips.get(index).copied() else {
             return;
         };
-        if self.current_time <= clip.start + 0.1 || self.current_time >= clip.end - 0.1 {
+        let clip_timeline_end = clip.position + (clip.end - clip.start) / self.speed;
+        if self.current_time <= clip.position + 0.1 || self.current_time >= clip_timeline_end - 0.1
+        {
             return;
         }
-        self.clips[index].end = self.current_time;
+        let split_source_time = clip.start + (self.current_time - clip.position) * self.speed;
+        self.clips[index].end = split_source_time;
         self.clips.insert(
             index + 1,
             Clip {
-                start: self.current_time,
+                start: split_source_time,
                 end: clip.end,
+                position: self.current_time,
             },
         );
         self.selected_clip = Some(index + 1);
@@ -259,42 +363,86 @@ impl VideorApp {
         self.last_preview_time = None;
     }
 
+    pub(crate) fn split_selected_audio_clip(&mut self) {
+        let Some(index) = self.selected_audio_clip else {
+            return;
+        };
+        let Some(clip) = self.audio_clips.get(index).cloned() else {
+            return;
+        };
+        let timeline_end = clip.position + (clip.end - clip.start) / self.speed;
+        if self.current_time <= clip.position + 0.1 || self.current_time >= timeline_end - 0.1 {
+            return;
+        }
+        let split_source_time = clip.start + (self.current_time - clip.position) * self.speed;
+        self.audio_clips[index].end = split_source_time;
+        self.audio_clips.insert(
+            index + 1,
+            AudioClip {
+                media: clip.media,
+                start: split_source_time,
+                end: clip.end,
+                position: self.current_time,
+            },
+        );
+        self.selected_audio_clip = Some(index + 1);
+    }
+
     pub(crate) fn delete_selected_clip(&mut self) {
+        if let Some(index) = self.selected_audio_clip {
+            if index < self.audio_clips.len() {
+                self.audio_clips.remove(index);
+                self.selected_audio_clip = if self.audio_clips.is_empty() {
+                    None
+                } else {
+                    Some(index.min(self.audio_clips.len() - 1))
+                };
+            }
+            if self.playing {
+                self.start_audio_preview();
+            }
+            return;
+        }
         let Some(index) = self.selected_clip else {
             return;
         };
-        if self.clips.len() <= 1 || index >= self.clips.len() {
+        if index >= self.clips.len() {
             return;
         }
         self.clips.remove(index);
-        let next = index.min(self.clips.len() - 1);
-        self.selected_clip = Some(next);
+        let next = index.min(self.clips.len().saturating_sub(1));
+        self.selected_clip = self.clips.get(next).map(|_| next);
         self.active_clip = next;
-        self.current_time = self.clips[next].start;
+        if let Some(clip) = self.clips.get(next) {
+            self.current_time = clip.position;
+        }
         self.playing = false;
         self.stop_preview_decoder();
+        self.stop_audio_preview();
         self.last_preview_time = None;
     }
 
     pub(crate) fn seek_timeline_position(&mut self, mut position: f64) {
-        let total = total_duration(&self.clips);
-        if self.clips.is_empty() || total <= 0.0 {
+        let total = timeline_duration(&self.clips, &self.audio_clips, self.speed);
+        if total <= 0.0 {
             return;
         }
         position = position.clamp(0.0, total);
-        for (index, clip) in self.clips.iter().copied().enumerate() {
-            let duration = clip.end - clip.start;
-            if position < duration || index + 1 == self.clips.len() {
-                self.active_clip = index;
-                self.selected_clip = Some(index);
-                self.current_time = clip.start + position.min(duration);
-                self.last_preview_time = None;
-                if self.playing {
-                    self.start_preview_decoder();
-                }
-                return;
-            }
-            position -= duration;
+        self.current_time = position;
+        if let Some(index) = self.clips.iter().rposition(|clip| {
+            let end = clip.position + (clip.end - clip.start) / self.speed;
+            position >= clip.position && position < end
+        }) {
+            self.active_clip = index;
+            self.selected_clip = Some(index);
+            self.selected_audio_clip = None;
+        } else {
+            self.active_clip = usize::MAX;
+        }
+        self.last_preview_time = None;
+        if self.playing {
+            self.start_preview_decoder();
+            self.start_audio_preview();
         }
     }
 
@@ -335,6 +483,15 @@ impl VideorApp {
         let Some(video) = self.video.as_ref() else {
             return;
         };
+        let Some(clip) = self.clips.iter().rev().find(|clip| {
+            let end = clip.position + (clip.end - clip.start) / self.speed;
+            self.current_time >= clip.position && self.current_time < end
+        }) else {
+            self.preview = None;
+            self.last_preview_time = Some(self.current_time);
+            return;
+        };
+        let source_time = clip.start + (self.current_time - clip.position) * self.speed;
         let needs_preview = self
             .last_preview_time
             .map(|last| (self.current_time - last).abs() >= 1.0 / video.frame_rate)
@@ -343,7 +500,7 @@ impl VideorApp {
             return;
         }
 
-        match crate::preview::extract_preview(&video.path, self.current_time) {
+        match crate::preview::extract_preview(&video.path, source_time) {
             Ok(bytes) => match image::load_from_memory(&bytes) {
                 Ok(image) => {
                     let image = image.to_rgba8();
@@ -373,6 +530,74 @@ impl VideorApp {
         }
         self.last_preview_time = Some(self.current_time);
     }
+}
+
+fn preview_audio_segments(
+    video: Option<&crate::media::VideoInfo>,
+    video_clips: &[Clip],
+    audio_clips: &[AudioClip],
+    mute_video_audio: bool,
+    mute_added_audio: bool,
+    current_time: f64,
+    speed: f64,
+) -> Vec<AudioSegment> {
+    let mut segments = Vec::new();
+    if !mute_video_audio {
+        if let Some(video) = video.filter(|video| video.has_audio) {
+            for clip in video_clips {
+                if let Some(segment) = audio_segment(
+                    video.path.clone(),
+                    clip.start,
+                    clip.end,
+                    clip.position,
+                    current_time,
+                    speed,
+                ) {
+                    segments.push(segment);
+                }
+            }
+        }
+    }
+    if !mute_added_audio {
+        for clip in audio_clips {
+            if let Some(segment) = audio_segment(
+                clip.media.path.clone(),
+                clip.start,
+                clip.end,
+                clip.position,
+                current_time,
+                speed,
+            ) {
+                segments.push(segment);
+            }
+        }
+    }
+    segments
+}
+
+fn audio_segment(
+    path: PathBuf,
+    source_start: f64,
+    source_end: f64,
+    position: f64,
+    current_time: f64,
+    speed: f64,
+) -> Option<AudioSegment> {
+    let timeline_end = position + (source_end - source_start) / speed;
+    if current_time >= timeline_end {
+        return None;
+    }
+    let elapsed = (current_time - position).max(0.0);
+    let source_start = source_start + elapsed * speed;
+    if source_start >= source_end {
+        return None;
+    }
+    Some(AudioSegment {
+        path,
+        source_start,
+        source_end,
+        timeline_start: (position - current_time).max(0.0),
+    })
 }
 
 #[cfg(test)]

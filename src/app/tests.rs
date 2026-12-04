@@ -1,66 +1,77 @@
 use super::*;
-use crate::export::{build_export_filter_graph, should_copy_full_video_range, QUALITY};
-use crate::media::{parse_frame_rate, VideoInfo};
+use crate::export::{build_timeline_filter_graph, should_copy_full_video_range, QUALITY};
+use crate::media::{parse_frame_rate, AudioInfo, VideoInfo};
 use crate::preview::preview_dimensions;
-use crate::state::reorder_clip;
+
+fn audio_clip(position: f64, start: f64, end: f64) -> AudioClip {
+    AudioClip {
+        media: AudioInfo {
+            path: PathBuf::from("music.wav"),
+            name: "music.wav".into(),
+            duration: 12.0,
+        },
+        start,
+        end,
+        position,
+    }
+}
 
 #[test]
-fn splitting_preserves_duration_and_selects_the_second_part() {
+fn splitting_video_preserves_timeline_position_and_selects_second_part() {
     let mut app = VideorApp::default();
     app.clips = vec![Clip {
         start: 0.0,
         end: 10.0,
+        position: 3.0,
     }];
     app.selected_clip = Some(0);
-    app.current_time = 4.0;
+    app.current_time = 7.0;
 
     app.split_selected_clip();
 
     assert_eq!(app.clips.len(), 2);
     assert_eq!(app.clips[0].start, 0.0);
     assert_eq!(app.clips[0].end, 4.0);
+    assert_eq!(app.clips[0].position, 3.0);
     assert_eq!(app.clips[1].start, 4.0);
     assert_eq!(app.clips[1].end, 10.0);
-    assert_eq!(total_duration(&app.clips), 10.0);
+    assert_eq!(app.clips[1].position, 7.0);
     assert_eq!(app.selected_clip, Some(1));
 }
 
 #[test]
-fn reordering_moves_a_clip_to_the_drop_position() {
-    let mut clips = vec![
+fn timeline_duration_accounts_for_absolute_clip_positions_and_speed() {
+    let clips = vec![
         Clip {
-            start: 0.0,
-            end: 1.0,
+            start: 5.0,
+            end: 9.0,
+            position: 0.0,
         },
         Clip {
-            start: 1.0,
-            end: 2.0,
-        },
-        Clip {
-            start: 2.0,
-            end: 3.0,
+            start: 20.0,
+            end: 24.0,
+            position: 8.0,
         },
     ];
+    let audio = vec![audio_clip(2.0, 0.0, 12.0)];
 
-    let moved_to = reorder_clip(&mut clips, 0, 3);
-
-    assert_eq!(moved_to, Some(2));
-    assert_eq!(clips[0].start, 1.0);
-    assert_eq!(clips[1].start, 2.0);
-    assert_eq!(clips[2].start, 0.0);
+    assert_eq!(timeline_duration(&clips, &audio, 1.0), 14.0);
+    assert_eq!(timeline_duration(&clips, &audio, 2.0), 10.0);
 }
 
 #[test]
-fn deleting_a_clip_keeps_the_other_clip_ranges_in_order() {
+fn deleting_a_video_clip_keeps_the_other_clip_at_its_timeline_position() {
     let mut app = VideorApp::default();
     app.clips = vec![
         Clip {
             start: 0.0,
             end: 2.0,
+            position: 0.0,
         },
         Clip {
             start: 4.0,
             end: 6.0,
+            position: 4.0,
         },
     ];
     app.selected_clip = Some(0);
@@ -70,138 +81,171 @@ fn deleting_a_clip_keeps_the_other_clip_ranges_in_order() {
     assert_eq!(app.clips.len(), 1);
     assert_eq!(app.clips[0].start, 4.0);
     assert_eq!(app.clips[0].end, 6.0);
+    assert_eq!(app.clips[0].position, 4.0);
     assert_eq!(app.current_time, 4.0);
 }
 
 #[test]
-fn seeking_timeline_position_maps_across_reordered_clips() {
+fn seeking_selects_clip_at_absolute_timeline_position() {
     let mut app = VideorApp::default();
     app.clips = vec![
         Clip {
             start: 5.0,
             end: 9.0,
+            position: 0.0,
         },
         Clip {
             start: 20.0,
             end: 26.0,
+            position: 5.0,
         },
     ];
 
-    app.seek_timeline_position(5.0);
+    app.seek_timeline_position(6.0);
 
     assert_eq!(app.active_clip, 1);
     assert_eq!(app.selected_clip, Some(1));
-    assert_eq!(app.current_time, 21.0);
+    assert_eq!(app.current_time, 6.0);
 }
 
 #[test]
-fn full_unchanged_video_uses_the_stream_copy_fast_path() {
-    let clips = vec![Clip {
-        start: 0.0,
-        end: 12.0,
-    }];
-
-    assert!(should_copy_full_video_range(&clips, 1.0, 12.0));
-    assert!(!should_copy_full_video_range(&clips, 1.25, 12.0));
-    assert!(!should_copy_full_video_range(
+fn full_unchanged_video_copy_requires_zero_timeline_offset() {
+    assert!(should_copy_full_video_range(
         &[Clip {
-            start: 1.0,
-            end: 12.0
+            start: 0.0,
+            end: 12.0,
+            position: 0.0,
         }],
         1.0,
-        12.0,
+        12.0
+    ));
+    assert!(!should_copy_full_video_range(
+        &[Clip {
+            start: 0.0,
+            end: 12.0,
+            position: 2.0,
+        }],
+        1.0,
+        12.0
     ));
 }
 
 #[test]
-fn export_filter_graph_handles_multiple_clips_without_audio() {
-    let graph = build_export_filter_graph(2, 1.25, false);
+fn timeline_filter_graph_delays_video_and_audio_to_their_positions() {
+    let clips = vec![Clip {
+        start: 1.0,
+        end: 5.0,
+        position: 3.0,
+    }];
+    let audio = vec![audio_clip(2.0, 1.0, 7.0)];
+    let graph = build_timeline_filter_graph(&clips, &audio, 1.0, true, 1920, 1080, 30.0, 9.0);
 
-    assert!(graph.contains("[0:v:0]setpts=PTS-STARTPTS,setpts=PTS/1.250000[v0]"));
-    assert!(graph.contains("[1:v:0]setpts=PTS-STARTPTS,setpts=PTS/1.250000[v1]"));
-    assert!(graph.contains("[v0][v1]concat=n=2:v=1:a=0[vout]"));
-    assert!(!graph.contains("atempo"));
-    assert!(!graph.contains("[aout]"));
+    assert!(graph.contains("setpts=PTS/1.000000+3.000000/TB"));
+    assert!(graph.contains("between(t,3.000000,7.000000)"));
+    assert!(graph.contains("[1:a:0]atrim=start=0:duration=6.000000"));
+    assert!(graph.contains("adelay=2000:all=1"));
+    assert!(graph.contains("amix=inputs=2"));
+    assert!(graph.contains("atrim=duration=9.000000[aout]"));
 }
 
 #[test]
-fn export_filter_graph_interleaves_video_and_audio_for_concatenation() {
-    let graph = build_export_filter_graph(3, 0.5, true);
+fn audio_preview_seek_maps_playhead_to_source_and_retains_future_delay() {
+    let active = audio_segment(PathBuf::from("music.wav"), 2.0, 10.0, 5.0, 7.0, 2.0).unwrap();
+    let upcoming = audio_segment(PathBuf::from("music.wav"), 2.0, 10.0, 12.0, 7.0, 2.0).unwrap();
 
-    assert!(graph.contains("[0:a:0]asetpts=PTS-STARTPTS,atempo=0.500000[a0]"));
-    assert!(graph.contains("[1:a:0]asetpts=PTS-STARTPTS,atempo=0.500000[a1]"));
-    assert!(graph.contains("[2:a:0]asetpts=PTS-STARTPTS,atempo=0.500000[a2]"));
-    assert!(graph.contains("[v0][a0][v1][a1][v2][a2]concat=n=3:v=1:a=1[vout][aout]"));
+    assert_eq!(active.source_start, 6.0);
+    assert_eq!(active.source_end, 10.0);
+    assert_eq!(active.timeline_start, 0.0);
+    assert_eq!(upcoming.source_start, 2.0);
+    assert_eq!(upcoming.timeline_start, 5.0);
 }
 
 #[test]
-fn export_filter_graph_handles_an_empty_timeline() {
-    assert!(build_export_filter_graph(0, 1.0, true).is_empty());
+fn preview_mute_controls_filter_source_audio_independently() {
+    let video = VideoInfo {
+        path: PathBuf::from("source.mp4"),
+        name: "source.mp4".into(),
+        duration: 12.0,
+        size: 1024,
+        width: 1920,
+        height: 1080,
+        frame_rate: 30.0,
+        rotation: 0.0,
+        has_audio: true,
+    };
+    let video_clips = vec![Clip {
+        start: 0.0,
+        end: 8.0,
+        position: 0.0,
+    }];
+    let audio_clips = vec![audio_clip(0.0, 0.0, 8.0)];
+
+    let both = preview_audio_segments(
+        Some(&video),
+        &video_clips,
+        &audio_clips,
+        false,
+        false,
+        0.0,
+        1.0,
+    );
+    let added_only = preview_audio_segments(
+        Some(&video),
+        &video_clips,
+        &audio_clips,
+        true,
+        false,
+        0.0,
+        1.0,
+    );
+    let video_only = preview_audio_segments(
+        Some(&video),
+        &video_clips,
+        &audio_clips,
+        false,
+        true,
+        0.0,
+        1.0,
+    );
+
+    assert_eq!(both.len(), 2);
+    assert_eq!(added_only.len(), 1);
+    assert_eq!(added_only[0].path, PathBuf::from("music.wav"));
+    assert_eq!(video_only.len(), 1);
+    assert_eq!(video_only[0].path, PathBuf::from("source.mp4"));
 }
 
 #[test]
-fn reorder_is_preserved_in_timeline_duration_and_seek() {
-    let mut clips = vec![
-        Clip {
-            start: 10.0,
-            end: 14.0,
-        },
-        Clip {
-            start: 20.0,
-            end: 24.0,
-        },
-    ];
-    reorder_clip(&mut clips, 0, 2);
-
-    assert_eq!(total_duration(&clips), 8.0);
-
+fn deleting_the_last_video_clip_does_not_invalidate_audio_timeline() {
     let mut app = VideorApp::default();
-    app.clips = clips;
-    app.seek_timeline_position(5.0);
-
-    assert_eq!(app.active_clip, 1);
-    assert_eq!(app.current_time, 11.0);
-}
-
-#[test]
-fn deleting_the_last_clip_keeps_a_valid_timeline_position() {
-    let mut app = VideorApp::default();
-    app.clips = vec![
-        Clip {
-            start: 2.0,
-            end: 4.0,
-        },
-        Clip {
-            start: 8.0,
-            end: 12.0,
-        },
-    ];
-    app.selected_clip = Some(1);
+    app.clips = vec![Clip {
+        start: 2.0,
+        end: 4.0,
+        position: 0.0,
+    }];
+    app.audio_clips = vec![audio_clip(5.0, 0.0, 4.0)];
+    app.selected_clip = Some(0);
 
     app.delete_selected_clip();
 
-    assert_eq!(app.clips.len(), 1);
-    assert_eq!(app.selected_clip, Some(0));
-    assert_eq!(app.active_clip, 0);
-    assert_eq!(app.current_time, 2.0);
-    assert!(!app.playing);
+    assert!(app.clips.is_empty());
+    assert_eq!(timeline_duration(&app.clips, &app.audio_clips, 1.0), 9.0);
 }
 
 #[test]
-fn export_duration_applies_timeline_duration_and_playback_speed() {
-    let clips = vec![
-        Clip {
-            start: 5.0,
-            end: 9.0,
-        },
-        Clip {
-            start: 20.0,
-            end: 24.0,
-        },
-    ];
+fn splitting_audio_trims_source_and_places_second_part_at_playhead() {
+    let mut app = VideorApp::default();
+    app.audio_clips = vec![audio_clip(2.0, 1.0, 9.0)];
+    app.selected_audio_clip = Some(0);
+    app.current_time = 5.0;
 
-    assert_eq!(total_duration(&clips) / 2.0, 4.0);
-    assert_eq!(total_duration(&clips) / 0.5, 16.0);
+    app.split_selected_audio_clip();
+
+    assert_eq!(app.audio_clips.len(), 2);
+    assert_eq!(app.audio_clips[0].end, 4.0);
+    assert_eq!(app.audio_clips[1].start, 4.0);
+    assert_eq!(app.audio_clips[1].end, 9.0);
+    assert_eq!(app.audio_clips[1].position, 5.0);
 }
 
 #[test]

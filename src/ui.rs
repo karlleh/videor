@@ -1,7 +1,7 @@
 use crate::export::{estimated_size, quality_settings, VideoEncoder, CODECS, ENCODERS, QUALITY};
 use crate::preview::PreviewCommand;
 use crate::state::VideorApp;
-use crate::state::{format_size, format_time, reorder_clip, total_duration, SPEEDS};
+use crate::state::{format_size, format_time, timeline_duration, SPEEDS};
 use eframe::egui;
 use egui::{Color32, RichText, Vec2};
 use std::time::{Duration, Instant};
@@ -45,6 +45,7 @@ pub(crate) fn update_app(app: &mut VideorApp, ctx: &egui::Context, _frame: &mut 
     app.update_export();
     app.update_playback();
     app.update_preview(ctx);
+    app.update_audio_preview();
 
     egui::TopBottomPanel::top("topbar").show(ctx, |ui| {
         ui.horizontal(|ui| {
@@ -98,7 +99,7 @@ pub(crate) fn update_app(app: &mut VideorApp, ctx: &egui::Context, _frame: &mut 
                 );
                 ui.label(
                     egui::RichText::new(
-                        "Make a quick cut, adjust the pace, and export a smaller file.",
+                        "Arrange video and audio on separate tracks, then trim and export.",
                     )
                     .size(11.0)
                     .color(egui::Color32::GRAY),
@@ -169,6 +170,7 @@ impl eframe::App for VideorApp {
 impl Drop for VideorApp {
     fn drop(&mut self) {
         let _ = self.preview_command_tx.send(PreviewCommand::Stop);
+        let _ = self.audio_preview.stop();
     }
 }
 impl VideorApp {
@@ -182,64 +184,28 @@ impl VideorApp {
                     RichText::new("TIMELINE").size(12.0).strong(),
                     14.0,
                 );
-                if !self.clips.is_empty() {
+                if !self.clips.is_empty() || !self.audio_clips.is_empty() {
                     ui.label(
                         RichText::new(format!(
-                            "{} clips · {} total",
+                            "{} video · {} audio · {} total",
                             self.clips.len(),
-                            format_time(total_duration(&self.clips))
+                            self.audio_clips.len(),
+                            format_time(timeline_duration(
+                                &self.clips,
+                                &self.audio_clips,
+                                self.speed
+                            ))
                         ))
                         .size(9.0)
                         .color(Color32::GRAY),
                     );
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let can_split = self
-                        .selected_clip
-                        .and_then(|index| self.clips.get(index))
-                        .map(|clip| {
-                            self.current_time > clip.start + 0.1
-                                && self.current_time < clip.end - 0.1
-                        })
-                        .unwrap_or(false);
-                    if ui
-                        .add_enabled(
-                            can_split,
-                            egui::Button::image_and_text(
-                                lucide_icon(
-                                    egui::include_image!("../assets/lucide/scissors.svg"),
-                                    14.0,
-                                    Color32::WHITE,
-                                ),
-                                "Split at playhead",
-                            )
-                            .image_tint_follows_text_color(true),
-                        )
-                        .clicked()
-                    {
-                        self.split_selected_clip();
-                    }
-                    if ui
-                        .add_enabled(
-                            self.clips.len() > 1,
-                            egui::Button::image_and_text(
-                                lucide_icon(
-                                    egui::include_image!("../assets/lucide/trash.svg"),
-                                    14.0,
-                                    Color32::WHITE,
-                                ),
-                                "Delete clip",
-                            )
-                            .image_tint_follows_text_color(true),
-                        )
-                        .clicked()
-                    {
-                        self.delete_selected_clip();
-                    }
-                });
+                if ui.button("Add audio").clicked() {
+                    self.choose_audio();
+                }
             });
 
-            if self.clips.is_empty() {
+            if self.clips.is_empty() && self.audio_clips.is_empty() {
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new("Open a video to build a timeline.")
@@ -251,40 +217,45 @@ impl VideorApp {
 
             ui.add_space(8.0);
             ui.label(
-                RichText::new("Click a clip or drag the playhead to seek · drag clips to reorder.")
+                RichText::new("New audio starts at the playhead · drag clips to position them · click to seek.")
                     .size(9.0)
                     .color(Color32::GRAY),
             );
             ui.add_space(4.0);
 
             let track_width = ui.available_width().max(1.0);
-            let (track_rect, _) =
-                ui.allocate_exact_size(Vec2::new(track_width, 38.0), egui::Sense::hover());
-            let total = total_duration(&self.clips).max(f64::EPSILON);
-            let mut clip_rects = Vec::with_capacity(self.clips.len());
-            let mut x = track_rect.left();
-            for clip in &self.clips {
-                let width = track_rect.width() * ((clip.end - clip.start) / total) as f32;
-                let rect = egui::Rect::from_min_max(
-                    egui::pos2(x, track_rect.top()),
-                    egui::pos2((x + width).min(track_rect.right()), track_rect.bottom()),
-                );
-                clip_rects.push(rect);
-                x += width;
-            }
-
-            let mut reorder = None;
+            let total = timeline_duration(&self.clips, &self.audio_clips, self.speed).max(10.0);
+            let pixels_per_second = track_width / total as f32;
             let mut seek_request = None;
-            for (index, (clip, rect)) in self
-                .clips
-                .iter()
-                .copied()
-                .zip(clip_rects.iter().copied())
-                .enumerate()
-            {
+            let mut selected_after_seek = None;
+            let mut video_moved = false;
+            let mut audio_moved = false;
+            let (video_track, video_track_response) =
+                ui.allocate_exact_size(Vec2::new(track_width, 36.0), egui::Sense::click());
+            ui.painter()
+                .rect_filled(video_track, 3.0, Color32::from_gray(27));
+            ui.painter().text(
+                egui::pos2(video_track.left() + 6.0, video_track.center().y),
+                egui::Align2::LEFT_CENTER,
+                "VIDEO",
+                egui::FontId::proportional(9.0),
+                Color32::from_gray(150),
+            );
+            for (index, clip) in self.clips.iter_mut().enumerate() {
+                let clip_duration = (clip.end - clip.start) / self.speed;
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(
+                        video_track.left() + clip.position as f32 * pixels_per_second,
+                        video_track.top() + 2.0,
+                    ),
+                    Vec2::new(
+                        (clip_duration as f32 * pixels_per_second).max(16.0),
+                        video_track.height() - 4.0,
+                    ),
+                );
                 let response = ui.interact(
                     rect,
-                    ui.id().with(("timeline-clip", index)),
+                    ui.id().with(("video-clip", index)),
                     egui::Sense::click_and_drag(),
                 );
                 let selected = self.selected_clip == Some(index);
@@ -299,11 +270,7 @@ impl VideorApp {
                     3.0,
                     egui::Stroke::new(
                         if selected { 2.0_f32 } else { 1.0_f32 },
-                        if selected {
-                            Color32::from_rgb(199, 243, 107)
-                        } else {
-                            Color32::from_rgb(103, 120, 81)
-                        },
+                        Color32::from_rgb(199, 243, 107),
                     ),
                     egui::StrokeKind::Inside,
                 );
@@ -311,58 +278,206 @@ impl VideorApp {
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
-                        format!("{} · {}", index + 1, format_time(clip.end - clip.start)),
-                        egui::FontId::proportional(10.0),
+                        format!("Video {} · {}", index + 1, format_time(clip_duration)),
+                        egui::FontId::proportional(9.0),
                         Color32::WHITE,
                     );
                 }
-                if self.active_clip == index {
-                    let progress = ((self.current_time - clip.start) / (clip.end - clip.start))
-                        .clamp(0.0, 1.0) as f32;
-                    let playhead_x = rect.left() + rect.width() * progress;
-                    ui.painter().line_segment(
-                        [
-                            egui::pos2(playhead_x, rect.top()),
-                            egui::pos2(playhead_x, rect.bottom()),
-                        ],
-                        egui::Stroke::new(1.5_f32, Color32::WHITE),
+                if response.clicked() {
+                    self.selected_clip = Some(index);
+                    self.selected_audio_clip = None;
+                    selected_after_seek = Some((true, index));
+                    if let Some(pointer) = response.interact_pointer_pos() {
+                        seek_request = Some(
+                            clip.position
+                                + ((pointer.x - rect.left()) / pixels_per_second)
+                                    .clamp(0.0, clip_duration as f32)
+                                    as f64,
+                        );
+                    }
+                }
+                if response.dragged() {
+                    self.selected_clip = Some(index);
+                    self.selected_audio_clip = None;
+                    video_moved = true;
+                    clip.position = (clip.position
+                        + (response.drag_delta().x / pixels_per_second) as f64)
+                        .max(0.0);
+                }
+            }
+            if video_moved {
+                if self.playing {
+                    self.playing = false;
+                    self.stop_preview_decoder();
+                    self.stop_audio_preview();
+                }
+                self.last_preview_time = None;
+            }
+            if video_track_response.clicked() {
+                if let Some(pointer) = video_track_response.interact_pointer_pos() {
+                    seek_request = Some(((pointer.x - video_track.left()) / pixels_per_second) as f64);
+                }
+            }
+
+            ui.add_space(3.0);
+            let (audio_track, audio_track_response) =
+                ui.allocate_exact_size(Vec2::new(track_width, 36.0), egui::Sense::click());
+            ui.painter()
+                .rect_filled(audio_track, 3.0, Color32::from_gray(27));
+            ui.painter().text(
+                egui::pos2(audio_track.left() + 6.0, audio_track.center().y),
+                egui::Align2::LEFT_CENTER,
+                "AUDIO",
+                egui::FontId::proportional(9.0),
+                Color32::from_gray(150),
+            );
+            for (index, clip) in self.audio_clips.iter_mut().enumerate() {
+                let clip_duration = (clip.end - clip.start) / self.speed;
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(
+                        audio_track.left() + clip.position as f32 * pixels_per_second,
+                        audio_track.top() + 2.0,
+                    ),
+                    Vec2::new(
+                        (clip_duration as f32 * pixels_per_second).max(16.0),
+                        audio_track.height() - 4.0,
+                    ),
+                );
+                let response = ui.interact(
+                    rect,
+                    ui.id().with(("audio-clip", index)),
+                    egui::Sense::click_and_drag(),
+                );
+                let selected = self.selected_audio_clip == Some(index);
+                ui.painter().rect_filled(
+                    rect.shrink(1.0),
+                    3.0,
+                    if selected {
+                        Color32::from_rgb(48, 126, 130)
+                    } else {
+                        Color32::from_rgb(35, 83, 87)
+                    },
+                );
+                ui.painter().rect_stroke(
+                    rect.shrink(1.0),
+                    3.0,
+                    egui::Stroke::new(
+                        if selected { 2.0_f32 } else { 1.0_f32 },
+                        Color32::from_rgb(113, 205, 200),
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                if rect.width() > 42.0 {
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        format!("{} · {}", clip.media.name, format_time(clip_duration)),
+                        egui::FontId::proportional(9.0),
+                        Color32::WHITE,
                     );
                 }
                 if response.clicked() {
+                    self.selected_audio_clip = Some(index);
+                    self.selected_clip = None;
+                    selected_after_seek = Some((false, index));
                     if let Some(pointer) = response.interact_pointer_pos() {
-                        let ratio = ((pointer.x - rect.left()) / rect.width().max(1.0))
-                            .clamp(0.0, 1.0) as f64;
-                        let before = total_duration(&self.clips[..index]);
-                        seek_request = Some(before + ratio * (clip.end - clip.start));
+                        seek_request = Some(
+                            clip.position
+                                + ((pointer.x - rect.left()) / pixels_per_second)
+                                    .clamp(0.0, clip_duration as f32)
+                                    as f64,
+                        );
                     }
                 }
-                if response.drag_stopped() {
-                    if let Some(pointer) = ui.ctx().input(|input| input.pointer.interact_pos()) {
-                        let insertion = clip_rects
-                            .iter()
-                            .position(|target| pointer.x < target.center().x)
-                            .unwrap_or(clip_rects.len());
-                        reorder = Some((index, insertion));
-                    }
+                if response.dragged() {
+                    self.selected_audio_clip = Some(index);
+                    self.selected_clip = None;
+                    audio_moved = true;
+                    clip.position = (clip.position
+                        + (response.drag_delta().x / pixels_per_second) as f64)
+                        .max(0.0);
                 }
             }
-
+            if audio_moved && self.playing {
+                self.playing = false;
+                self.stop_preview_decoder();
+                self.stop_audio_preview();
+                self.last_preview_time = None;
+            }
+            if audio_track_response.clicked() {
+                if let Some(pointer) = audio_track_response.interact_pointer_pos() {
+                    seek_request = Some(((pointer.x - audio_track.left()) / pixels_per_second) as f64);
+                }
+            }
             if let Some(position) = seek_request {
                 self.seek_timeline_position(position);
             }
-
-            if let Some((from, insertion)) = reorder {
-                if let Some(target) = reorder_clip(&mut self.clips, from, insertion) {
-                    if from != target {
-                        self.selected_clip = Some(target);
-                        self.active_clip = target;
-                        self.current_time = self.clips[target].start;
-                        self.playing = false;
-                        self.stop_preview_decoder();
-                        self.last_preview_time = None;
-                    }
+            if let Some((is_video, index)) = selected_after_seek {
+                if is_video {
+                    self.selected_clip = Some(index);
+                    self.selected_audio_clip = None;
+                } else {
+                    self.selected_clip = None;
+                    self.selected_audio_clip = Some(index);
                 }
             }
+
+            ui.horizontal(|ui| {
+                let selected_video = self.selected_clip.and_then(|index| self.clips.get(index));
+                let can_split_video = selected_video
+                    .map(|clip| {
+                        let end = clip.position + (clip.end - clip.start) / self.speed;
+                        self.current_time > clip.position + 0.1 && self.current_time < end - 0.1
+                    })
+                    .unwrap_or(false);
+                let selected_audio = self
+                    .selected_audio_clip
+                    .and_then(|index| self.audio_clips.get(index));
+                let can_split_audio = selected_audio
+                    .map(|clip| {
+                        let end = clip.position + (clip.end - clip.start) / self.speed;
+                        self.current_time > clip.position + 0.1 && self.current_time < end - 0.1
+                    })
+                    .unwrap_or(false);
+                if ui
+                    .add_enabled(
+                        can_split_video || can_split_audio,
+                        egui::Button::image_and_text(
+                            lucide_icon(
+                                egui::include_image!("../assets/lucide/scissors.svg"),
+                                14.0,
+                                Color32::WHITE,
+                            ),
+                            "Split at playhead",
+                        )
+                        .image_tint_follows_text_color(true),
+                    )
+                    .clicked()
+                {
+                    if can_split_audio {
+                        self.split_selected_audio_clip();
+                    } else {
+                        self.split_selected_clip();
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        self.selected_clip.is_some() || self.selected_audio_clip.is_some(),
+                        egui::Button::image_and_text(
+                            lucide_icon(
+                                egui::include_image!("../assets/lucide/trash.svg"),
+                                14.0,
+                                Color32::WHITE,
+                            ),
+                            "Delete selected",
+                        )
+                        .image_tint_follows_text_color(true),
+                    )
+                    .clicked()
+                {
+                    self.delete_selected_clip();
+                }
+            });
 
             let (seek_rect, seek_response) =
                 ui.allocate_exact_size(Vec2::new(track_width, 16.0), egui::Sense::click_and_drag());
@@ -373,14 +488,8 @@ impl VideorApp {
                     self.seek_timeline_position(ratio * total);
                 }
             }
-            let active_index = self.active_clip.min(self.clips.len() - 1);
-            let timeline_position = total_duration(&self.clips[..active_index])
-                + (self.current_time - self.clips[active_index].start).clamp(
-                    0.0,
-                    self.clips[active_index].end - self.clips[active_index].start,
-                );
             let playhead_x = seek_rect.left()
-                + seek_rect.width() * (timeline_position / total).clamp(0.0, 1.0) as f32;
+                + seek_rect.width() * (self.current_time / total).clamp(0.0, 1.0) as f32;
             ui.painter().line_segment(
                 [
                     egui::pos2(seek_rect.left(), seek_rect.center().y),
@@ -393,6 +502,10 @@ impl VideorApp {
                 5.0,
                 Color32::from_rgb(199, 243, 107),
             );
+            let can_split = self.selected_clip.is_some() || self.selected_audio_clip.is_some();
+            if !can_split {
+                ui.label("Use Split to trim clips at the playhead; drag a clip body to reposition it.");
+            }
         });
     }
 
@@ -467,11 +580,23 @@ impl VideorApp {
                                     ));
                                     ui.add_space(8.0);
                                     ui.label(
-                                        RichText::new(if self.video.is_some() {
-                                            "Preparing preview…"
-                                        } else {
-                                            "Drop a video here to get started"
-                                        })
+                                        RichText::new(
+                                            if self.video.is_some()
+                                                && !self.clips.iter().any(|clip| {
+                                                    self.current_time >= clip.position
+                                                        && self.current_time
+                                                            < clip.position
+                                                                + (clip.end - clip.start)
+                                                                    / self.speed
+                                                })
+                                            {
+                                                "No video at the playhead"
+                                            } else if self.video.is_some() {
+                                                "Preparing preview…"
+                                            } else {
+                                                "Drop a video here to get started"
+                                            },
+                                        )
                                         .size(14.0)
                                         .strong(),
                                     );
@@ -572,35 +697,43 @@ impl VideorApp {
                     .clicked()
                 {
                     if !self.playing {
+                        let timeline_end =
+                            timeline_duration(&self.clips, &self.audio_clips, self.speed);
+                        if self.current_time >= timeline_end {
+                            self.current_time = 0.0;
+                        }
                         if let Some(index) =
                             self.selected_clip.filter(|index| *index < self.clips.len())
                         {
                             self.active_clip = index;
                             let clip = self.clips[index];
-                            if self.current_time < clip.start || self.current_time >= clip.end {
-                                self.current_time = clip.start;
+                            let clip_end = clip.position + (clip.end - clip.start) / self.speed;
+                            if self.current_time < clip.position || self.current_time >= clip_end {
+                                self.current_time = clip.position;
                                 self.last_preview_time = None;
                             }
                         }
                     }
-                    self.playing = !self.playing && !self.clips.is_empty();
+                    self.playing =
+                        !self.playing && (!self.clips.is_empty() || !self.audio_clips.is_empty());
                     self.last_tick = Instant::now();
                     self.last_preview_time = None;
                     if self.playing {
                         self.start_preview_decoder();
+                        self.start_audio_preview();
                     } else {
                         self.stop_preview_decoder();
+                        self.stop_audio_preview();
                     }
                 }
                 ui.label(format!(
                     "{} / {}",
                     format_time(self.current_time),
-                    format_time(
-                        self.video
-                            .as_ref()
-                            .map(|video| video.duration)
-                            .unwrap_or(0.0)
-                    )
+                    format_time(timeline_duration(
+                        &self.clips,
+                        &self.audio_clips,
+                        self.speed
+                    ))
                 ));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     icon_label(
@@ -611,6 +744,25 @@ impl VideorApp {
                     );
                 });
             });
+            let mut mute_changed = false;
+            ui.horizontal(|ui| {
+                mute_changed |= ui
+                    .checkbox(&mut self.mute_video_audio, "Mute video audio")
+                    .changed();
+                mute_changed |= ui
+                    .checkbox(&mut self.mute_added_audio, "Mute added audio")
+                    .changed();
+            });
+            if mute_changed && self.playing {
+                self.start_audio_preview();
+            }
+            if let Some(error) = &self.audio_preview_error {
+                ui.label(
+                    RichText::new(error)
+                        .size(9.0)
+                        .color(Color32::from_rgb(238, 143, 143)),
+                );
+            }
         });
 
         self.show_timeline(ui);
@@ -643,6 +795,7 @@ impl VideorApp {
                         self.speed = speed;
                         if self.playing {
                             self.start_preview_decoder();
+                            self.start_audio_preview();
                         }
                     }
                 }
@@ -803,11 +956,11 @@ impl VideorApp {
                 );
                 ui.add_space(7.0);
                 if let Some(video) = &self.video {
-                    let timeline_duration = total_duration(&self.clips);
+                    let timeline_duration =
+                        timeline_duration(&self.clips, &self.audio_clips, self.speed);
                     let estimate = estimated_size(
                         video,
                         timeline_duration,
-                        self.speed,
                         quality_settings(selected_codec, self.quality).0,
                         selected_codec,
                     );
@@ -834,9 +987,11 @@ impl VideorApp {
                     ui.add_space(5.0);
                     ui.label(
                         RichText::new(format!(
-                            "{} clip{} · estimate only; actual size varies by content.",
+                            "{} video clip{} and {} audio clip{} · estimate only.",
                             self.clips.len(),
-                            if self.clips.len() == 1 { "" } else { "s" }
+                            if self.clips.len() == 1 { "" } else { "s" },
+                            self.audio_clips.len(),
+                            if self.audio_clips.len() == 1 { "" } else { "s" }
                         ))
                         .size(9.0)
                         .color(Color32::GRAY),
@@ -867,7 +1022,8 @@ impl VideorApp {
                 }
             } else if ui
                 .add_enabled(
-                    self.video.is_some() && !self.clips.is_empty(),
+                    self.video.is_some()
+                        && (!self.clips.is_empty() || !self.audio_clips.is_empty()),
                     egui::Button::image_and_text(
                         lucide_icon(
                             egui::include_image!("../assets/lucide/download.svg"),

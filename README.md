@@ -1,11 +1,12 @@
 # Videor
 
-Videor is a local-first Windows desktop video editor written in Rust. It provides video preview, a draggable multi-clip timeline with split/delete/reorder controls, playback-speed adjustment, and H.264, H.265, or AV1 MP4 compression.
+Videor is a local-first Windows desktop video editor written in Rust. It provides video preview, independently positioned video and audio timeline clips with split/delete controls, playback-speed adjustment, and H.264, H.265, or AV1 MP4 compression.
 
 ## Requirements
 
 - Rust stable (`rustup` / Cargo; setup steps below)
 - FFmpeg and FFprobe available on `PATH`, or `ffmpeg.exe` and `ffprobe.exe` placed beside the Videor executable
+- Audio preview uses the Windows default audio output device; editing remains available if no output device is available
 - On Windows, the Rust MSVC build tools (Visual Studio Build Tools) are also required
 
 The app does not use npm, Electron, a browser, or a remote service. FFmpeg and FFprobe are external tools.
@@ -102,14 +103,14 @@ The app's top bar displays its Cargo package version and build number. The build
 
 The bundled Lucide SVG icons are in `assets/lucide`; their upstream licenses are included in [assets/lucide/LICENSE](assets/lucide/LICENSE).
 
-The preview displays decoded still frames (and refreshes them while playing); it does not play audio. Use **Hide preview** to pause preview-frame extraction when you do not need the screen, then select **Show preview** to resume. This can improve editor responsiveness and reduce resource contention during export, but does not directly make FFmpeg's encoding faster. Use the timeline's split, delete, and reorder controls to define the final output; export uses those timeline clips in their displayed order and applies the playback speed and CRF quality preset.
+During playback, the preview plays audio from the video and added audio clips in sync with the timeline. Use **Mute video audio** and **Mute added audio** independently; these settings apply to both preview and export. Use **Add audio** to import audio files at the playhead. Video and audio clips appear on separate timeline tracks; drag clips to position them, select a clip and seek to split it, and delete selected clips as needed. Empty video regions export as black, and audio clips are mixed at their timeline positions with any unmuted audio embedded in the video. Export applies the playback speed and CRF quality preset. **Hide preview** pauses video-frame extraction without stopping audio playback; this can improve editor responsiveness and reduce resource contention during export, but does not directly make FFmpeg's encoding faster.
 
 Export performance
 
 - H.264 supports automatic selection of tested NVIDIA NVENC, AMD AMF, and Intel QSV encoders, with software H.264 as a fallback.
 - H.265 and AV1 use NVIDIA NVENC when the installed FFmpeg and GPU can encode that codec; otherwise they use `libx265`, `libsvtav1`, or `libaom-av1` when available. Videor probes each codec/encoder combination and disables unavailable options. Automatic selects a tested hardware encoder when available.
 - The quality presets use codec-specific quality values and encoder presets. AV1 software encoding is generally the slowest option.
-- An untouched, 1× H.264 export reuses the source streams without transcoding. Choosing H.265 or AV1, editing clips, changing speed, or reordering the timeline requires re-encoding.
+- An untouched, 1× H.264 export reuses the source streams without transcoding. Choosing H.265 or AV1, adding audio, positioning or splitting clips, changing speed, or creating gaps requires re-encoding.
 
 If NVIDIA NVENC is missing from the encoder options, verify both the FFmpeg build and driver:
 
