@@ -106,6 +106,18 @@ pub(crate) fn update_app(app: &mut VideorApp, ctx: &egui::Context, _frame: &mut 
     if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
         app.undo_timeline_edit();
     }
+    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)) {
+        app.step_one_frame(false);
+    }
+    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)) {
+        app.step_one_frame(true);
+    }
+    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
+        app.toggle_playback();
+    }
+    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
+        app.delete_selected_clip();
+    }
     app.update_dropped_file(ctx);
     app.update_export();
     app.update_playback();
@@ -356,7 +368,7 @@ impl VideorApp {
             ui.add_space(8.0);
             ui.label(
                 RichText::new(
-                    "Drag clips to move · drag selected edges to trim · click the ruler or track to seek.",
+                    "Drag clips to move · drag selected edges to trim · click to seek · arrows step 1 frame · Space plays/pauses · Delete removes selection",
                 )
                     .size(12.0)
                     .color(Color32::GRAY),

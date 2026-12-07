@@ -42,6 +42,32 @@ impl VideorApp {
         }
     }
 
+    pub(crate) fn step_one_frame(&mut self, forward: bool) {
+        let frame_rate = self
+            .clips
+            .iter()
+            .rposition(|clip| {
+                let end = clip.position + (clip.end - clip.start) / self.speed;
+                self.current_time >= clip.position && self.current_time < end
+            })
+            .and_then(|index| self.video_source(self.clips[index].source))
+            .map(|video| video.frame_rate)
+            .unwrap_or(30.0);
+        let frame_rate = frame_rate.max(f64::EPSILON);
+        let delta = 1.0 / (frame_rate * self.speed.max(f64::EPSILON));
+        let position = if forward {
+            self.current_time + delta
+        } else {
+            self.current_time - delta
+        };
+
+        self.playing = false;
+        self.stop_preview_decoder();
+        self.stop_audio_preview();
+        self.last_preview_time = None;
+        self.seek_timeline_position(position);
+    }
+
     pub(crate) fn trim_video_clip(
         &mut self,
         index: usize,

@@ -260,6 +260,36 @@ fn seeking_selects_clip_at_absolute_timeline_position() {
 }
 
 #[test]
+fn stepping_by_one_frame_uses_source_frame_rate_and_speed() {
+    let mut app = VideorApp::default();
+    app.video = Some(VideoInfo {
+        path: PathBuf::from("source.mp4"),
+        name: "source.mp4".into(),
+        duration: 10.0,
+        size: 0,
+        width: 1920,
+        height: 1080,
+        frame_rate: 30.0,
+        rotation: 0.0,
+        has_audio: true,
+    });
+    app.clips = vec![Clip {
+        source: 0,
+        start: 0.0,
+        end: 10.0,
+        position: 0.0,
+    }];
+    app.speed = 2.0;
+    app.current_time = 1.0;
+
+    app.step_one_frame(true);
+    assert!((app.current_time - (1.0 + 1.0 / 60.0)).abs() < 0.000001);
+
+    app.step_one_frame(false);
+    assert!((app.current_time - 1.0).abs() < 0.000001);
+}
+
+#[test]
 fn full_unchanged_video_copy_requires_zero_timeline_offset() {
     assert!(should_copy_full_video_range(
         &[Clip {
