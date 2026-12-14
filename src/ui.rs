@@ -1371,6 +1371,13 @@ impl VideorApp {
                 ui.label(RichText::new(message).size(12.0).color(color));
                 ui.add_space(4.0);
             }
+            ui.add_enabled(
+                self.export_progress.is_none(),
+                egui::Checkbox::new(
+                    &mut self.auto_open_export_location,
+                    "Auto open exported file location",
+                ),
+            );
             if let Some(progress) = self.export_progress {
                 ui.add(
                     egui::ProgressBar::new(progress)

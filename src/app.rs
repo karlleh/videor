@@ -1,5 +1,13 @@
 use eframe::egui;
-use std::{path::PathBuf, sync::mpsc, thread, time::Instant};
+use std::{
+    ffi::OsString,
+    io,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::mpsc,
+    thread,
+    time::Instant,
+};
 
 use crate::audio_preview::{AudioPreviewRequest, AudioSegment};
 use crate::export::{
@@ -527,10 +535,21 @@ impl VideorApp {
                 match event {
                     ExportEvent::Progress(progress) => self.export_progress = Some(progress),
                     ExportEvent::Finished(path, size) => {
-                        self.message = Some((
-                            format!("Saved {} · {}", path.display(), format_size(size)),
-                            false,
-                        ));
+                        let saved_message =
+                            format!("Saved {} · {}", path.display(), format_size(size));
+                        self.message = Some(if self.auto_open_export_location {
+                            match open_export_location(&path) {
+                                Ok(()) => (saved_message, false),
+                                Err(error) => (
+                                    format!(
+                                        "{saved_message} · Could not open the file location: {error}"
+                                    ),
+                                    true,
+                                ),
+                            }
+                        } else {
+                            (saved_message, false)
+                        });
                         finished = true;
                     }
                     ExportEvent::Failed(error) => {
@@ -826,6 +845,48 @@ impl VideorApp {
             }
         }
         self.last_preview_time = Some(self.current_time);
+    }
+}
+
+fn open_export_location(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut selection = OsString::from("/select,");
+        selection.push(path.as_os_str());
+        Command::new("explorer.exe")
+            .arg(selection)
+            .spawn()
+            .map(|_| ())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let directory = path
+            .parent()
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        Command::new("xdg-open")
+            .arg(directory)
+            .spawn()
+            .map(|_| ())
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
+    {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "opening the file location is not supported on this platform",
+        ))
     }
 }
 
