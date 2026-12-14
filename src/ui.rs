@@ -238,7 +238,8 @@ pub(crate) fn update_app(app: &mut VideorApp, ctx: &egui::Context, _frame: &mut 
                 });
         } else {
             let export_width = (workspace_width * 0.30).clamp(360.0, 440.0);
-            let editor_width = (workspace_width - export_width - 16.0).max(300.0);
+            let pane_gap = ui.spacing().item_spacing.x;
+            let editor_width = (workspace_width - export_width - pane_gap).max(300.0);
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
                     egui::Vec2::new(editor_width, workspace_height),
@@ -249,7 +250,6 @@ pub(crate) fn update_app(app: &mut VideorApp, ctx: &egui::Context, _frame: &mut 
                             .show(ui, |ui| app.show_editor(ui));
                     },
                 );
-                ui.add_space(16.0);
                 ui.allocate_ui_with_layout(
                     egui::Vec2::new(export_width, workspace_height),
                     egui::Layout::top_down(egui::Align::Min),
